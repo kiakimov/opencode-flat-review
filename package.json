@@ -1,0 +1,49 @@
+{
+  "name": "opencode-flat-review",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Working-tree review through the selected OpenCode VCS provider, without a root repository.",
+  "license": "MIT",
+  "author": "Konstantin Yakimov",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kiakimov/opencode-flat-review.git"
+  },
+  "homepage": "https://github.com/kiakimov/opencode-flat-review#readme",
+  "bugs": {
+    "url": "https://github.com/kiakimov/opencode-flat-review/issues"
+  },
+  "keywords": ["diff", "code-review", "desktop", "gui", "git"],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "exports": {
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": ["dist/gui-experimental.cjs", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "pretest:bundle": "npm run build",
+    "test:bundle": "node --test tests/bundle.check.ts",
+    "pretest:integration": "npm run test:bundle",
+    "test:integration": "FLAT_REVIEW_INTEGRATION=1 node --test tests/integration.test.ts"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.4.4",
+    "@opencode/plugin": "2.4.4",
+    "@types/node": "^24.0.0",
+    "diff": "8.0.4",
+    "material-icon-theme": "5.41.0",
+    "opencode-multi-repo-vcs": "1.0.2",
+    "refractor": "5.0.0",
+    "solid-js": "1.9.17",
+    "typescript": "~5.9.3",
+    "vite": "7.3.7",
+    "vite-plugin-solid": "2.11.10"
+  }
+}

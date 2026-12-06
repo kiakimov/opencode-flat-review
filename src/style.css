@@ -1,0 +1,91 @@
+.flat-review { --fr-icon-inset: 12px; display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--v2-text-text-base); background: var(--v2-background-bg-base); font-family: var(--v2-font-family-sans); }
+.flat-review .fr-toolbar { display: flex; gap: 8px; align-items: center; box-sizing: border-box; height: 48px; padding: 0 12px; white-space: nowrap; overflow-x: auto; flex-shrink: 0; border-bottom: 1px solid var(--v2-border-border-base); }
+.flat-review .fr-toolbar > span { font-size: 12px; }
+.flat-review .fr-totals { margin-left: auto; }
+.flat-review .fr-refresh { box-sizing: border-box; width: 28px; min-width: 28px; max-width: 28px; height: 28px; flex: 0 0 28px; padding: 0; }
+.flat-review .fr-filter { display: flex; justify-content: center; flex: 1 1 180px; min-width: 120px; }
+.flat-review .fr-filter > * { box-sizing: border-box; width: 100%; max-width: 280px; min-width: 0; }
+.flat-review .fr-document { overflow: auto; flex: 1; min-height: 0; overflow-anchor: auto; }
+.flat-review .fr-document > p { padding: 12px; }
+.flat-review .fr-file { border-bottom: 1px solid var(--v2-border-border-base); }
+.flat-review .fr-repository-header { display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid var(--v2-border-border-base); }
+.flat-review .fr-repository-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 10px 12px; border: 0; background: var(--v2-background-bg-base); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.flat-review .fr-repository-toggle strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; }
+.flat-review .fr-repository-meta { display: flex; min-width: 0; margin-left: auto; color: var(--v2-text-text-muted); font-size: 12px; }
+.flat-review .fr-repository-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; }
+.flat-review .fr-repository-meta > span:last-child { flex-shrink: 0; white-space: nowrap; }
+.flat-review .fr-file-header { display: flex; align-items: center; padding-right: 8px; }
+.flat-review .fr-stage { width: 16px; height: 16px; flex: 0 0 16px; margin: 0 8px; accent-color: var(--v2-text-text-muted); cursor: pointer; }
+.flat-review .fr-stage:disabled { cursor: default; }
+.flat-review .fr-stage:focus-visible { outline: 2px solid var(--v2-border-border-focus); outline-offset: 2px; }
+.flat-review .fr-file-toggle { display: flex; align-items: center; text-align: left; gap: 8px; padding: 8px var(--fr-icon-inset); width: 100%; min-width: 0; cursor: pointer; color: inherit; background: transparent; border: 0; font: inherit; }
+.flat-review .fr-file-toggle:focus-visible, .flat-review .fr-diff:focus-visible { outline: 2px solid var(--v2-border-border-focus); outline-offset: -2px; }
+.flat-review .fr-file-toggle:hover { background: var(--v2-overlay-simple-overlay-hover); }
+/* Center the icon on the filename line rather than the two-line path block. */
+.flat-review .fr-file-icon { width: 16px; height: 16px; flex: 0 0 16px; align-self: flex-start; font-size: 13px; margin-top: calc((1lh - 16px) / 2); }
+.flat-review .fr-path { display: flex; flex-direction: column; flex: 1; min-width: 0; align-self: flex-start; }
+.flat-review .fr-path strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 530; }
+.flat-review small { font-size: 11px; color: var(--v2-text-text-muted); overflow-wrap: anywhere; }
+.flat-review .fr-path small { font-size: 11px; font-weight: 400; line-height: var(--line-height-compact); letter-spacing: -.04px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flat-review .fr-path b { font-weight: 700; }
+.flat-review .fr-action-fields { display: grid; gap: 6px; flex-shrink: 0; padding: 8px 12px; border-top: 1px solid var(--v2-border-border-base); font-size: 12px; }
+.flat-review .fr-action-toggle { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.flat-review .fr-action-content { display: grid; gap: 6px; padding-bottom: 24px; }
+.flat-review .fr-message-row { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
+.flat-review .fr-message-input { flex: 1 1 0; min-width: 0; }
+.flat-review .fr-message-input > :last-child { box-sizing: border-box; width: 100%; min-width: 0; }
+.flat-review .fr-message-row > :last-child { flex-shrink: 0; }
+.flat-review .fr-commit-controls { display: flex; align-items: center; border-radius: 6px; background: var(--v2-background-bg-button-neutral); box-shadow: var(--v2-elevation-button-neutral); }
+.flat-review .fr-commit-controls > button:first-child { border-radius: 6px 0 0 6px; }
+.flat-review .fr-commit-controls > button:last-child { height: 28px; border-left: 1px solid var(--v2-border-border-base); border-radius: 0 6px 6px 0; }
+.flat-review .fr-commit-controls > button:focus-visible { z-index: 1; }
+.flat-review .fr-action-fields textarea, .fr-action-settings textarea { display: block; box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--v2-border-border-base); border-radius: 6px; color: var(--v2-text-text-base); background: var(--v2-background-bg-base); font: 13px var(--v2-font-family-sans); line-height: 1.5; resize: vertical; }
+.fr-action-settings { min-width: 0; padding: 12px; }
+.fr-action-settings textarea[aria-label="Custom actions JSON"], .fr-action-settings pre { font-family: var(--font-family-mono); }
+.fr-action-settings pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.fr-action-settings [role="alert"] { color: light-dark(var(--v2-red-800), var(--v2-red-500)); }
+.flat-review .fr-add { color: light-dark(var(--v2-green-900), var(--v2-green-400)); white-space: nowrap; }
+.flat-review .fr-del { color: light-dark(var(--v2-red-800), var(--v2-red-500)); white-space: nowrap; }
+/* Match the native review's Pierre styleVariables and palette without importing its private renderer. */
+.flat-review .fr-diff { container-type: inline-size; overflow-x: auto; font-family: var(--font-family-mono); font-size: var(--font-size-small); line-height: 24px; font-weight: 400; font-style: normal; font-feature-settings: var(--font-family-mono--font-feature-settings); tab-size: 2; }
+.flat-review .fr-rows { width: max-content; min-width: 100%; }
+/* Fixed gutters keep every file's code origin aligned, regardless of its longest source line. */
+.flat-review .fr-row { position: relative; display: grid; grid-template-columns: var(--fr-number-width) minmax(0, 1fr); }
+.flat-review .fr-context-row { display: grid; grid-template-columns: var(--fr-number-width) minmax(0, 1fr); height: 24px; }
+.flat-review .fr-context-row > :first-child { grid-column: 1; min-width: 0; }
+.flat-review .fr-context-link { grid-column: 1; box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; width: 100%; height: 24px; padding: 0 2px; border: 0; background: transparent; color: var(--v2-text-text-faint); font: inherit; cursor: pointer; }
+.flat-review .fr-context-link > span { display: flex; }
+.flat-review .fr-context-up { transform: rotate(180deg); }
+.flat-review .fr-context-link:hover:not(:disabled) { color: var(--v2-text-text-base); }
+.flat-review .fr-context-link:disabled { cursor: default; }
+.flat-review .fr-context-link:focus-visible { outline: 2px solid var(--v2-border-border-focus); outline-offset: -2px; }
+.flat-review .fr-code { white-space: pre; padding: 0 8px; font: inherit; font-feature-settings: inherit; user-select: text; -webkit-user-select: text; cursor: text; }
+.flat-review.fr-wrap .fr-rows { width: 100%; }
+.flat-review.fr-wrap .fr-code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flat-review .fr-line-number { box-sizing: border-box; text-align: right; padding: 0; color: var(--v2-text-text-faint); font-size: 11px; user-select: none; -webkit-user-select: none; }
+.flat-review .fr-line-select { display: block; box-sizing: border-box; color: inherit; background: transparent; border: 0; padding: 0 2px; font: inherit; font-feature-settings: inherit; cursor: pointer; width: 100%; height: 24px; text-align: right; user-select: none; -webkit-user-select: none; }
+.flat-review .fr-line-select:focus-visible { outline: 2px solid var(--v2-border-border-focus); }
+.flat-review .fr-line-select:disabled { cursor: default; }
+.flat-review .fr-comment-anchor { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+/* Saved comment bubbles stay in the number gutter without changing the source layout. */
+.flat-review .fr-comment-float { position: sticky; left: 0; top: 0; display: flex; justify-content: center; width: var(--fr-number-width); height: 24px; pointer-events: auto; }
+.flat-review .fr-line-comment { display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 24px; min-width: 24px; height: 24px; padding: 0; pointer-events: auto; }
+/* The editor follows the visible viewport, never the longest max-content source line. */
+.flat-review .fr-editor-row { position: sticky; left: 0; box-sizing: border-box; width: 100cqw; padding: 8px 12px; font: 13px var(--v2-font-family-sans); line-height: 1.5; white-space: normal; }
+.flat-review .fr-editor-block { width: 100%; }
+.flat-review .fr-editor-fallback { max-height: 45%; overflow: auto; flex-shrink: 0; }
+.flat-review .fr-comment-editor { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--v2-border-border-base); border-radius: 6px; background: var(--v2-background-bg-base); overflow-wrap: anywhere; }
+.flat-review .fr-comment-editor p { margin: 0; color: var(--v2-text-text-muted); }
+.flat-review .fr-comment-editor textarea { display: block; box-sizing: border-box; width: 100%; min-width: 0; resize: vertical; min-height: 72px; padding: 8px; border: 1px solid var(--v2-border-border-base); border-radius: 4px; background: var(--v2-background-bg-base); color: inherit; font: inherit; }
+.flat-review .fr-comment-editor textarea:focus-visible { outline: 2px solid var(--v2-border-border-focus); }
+.flat-review .fr-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.flat-review .fr-selected > :not(.fr-comment-anchor) { box-shadow: inset 0 0 0 9999px rgb(from var(--v2-background-bg-accent) r g b / .2); }
+.flat-review .fr-line-added { background: light-dark(rgb(from var(--v2-green-600) r g b / .1), rgb(from var(--v2-green-800) r g b / .2)); }
+.flat-review .fr-line-removed { background: light-dark(rgb(from var(--v2-red-600) r g b / .1), rgb(from var(--v2-red-600) r g b / .2)); }
+.flat-review .fr-fragment { border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.flat-review .fr-line-added .fr-fragment { background: light-dark(rgb(from var(--v2-green-600) r g b / .2), rgb(from var(--v2-green-600) r g b / .4)); }
+.flat-review .fr-line-removed .fr-fragment { background: light-dark(rgb(from var(--v2-red-600) r g b / .2), rgb(from var(--v2-red-600) r g b / .4)); }
+.flat-review .fr-line-added .fr-line-number { color: light-dark(var(--v2-green-900), var(--v2-green-400)); }
+.flat-review .fr-line-removed .fr-line-number { color: light-dark(var(--v2-red-800), var(--v2-red-500)); }
+.flat-review .fr-line-meta { opacity: .65; }
+.flat-review .fr-placeholder { padding: 8px 12px; font-size: 12px; }
