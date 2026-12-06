@@ -8,6 +8,26 @@ Works from a parent workspace **without its own Git repository** when
 [`opencode-multi-repo-vcs`](https://github.com/ZicolasJac/opencode-multi-repo-vcs)
 is configured with **`takeover: "always"`**. No root `.git` marker is needed.
 
+## Screenshots
+
+Grouped repositories, repository actions and commit-message fields:
+
+![Flat Review showing grouped repositories, a highlighted diff, repository actions and commit fields](https://raw.githubusercontent.com/kiakimov/opencode-flat-review/main/assets/screenshots/review-panel.jpg)
+
+<details>
+<summary>Inline comments and commit actions</summary>
+
+![Inline comment editor on a selected diff line, with the Generate button and commit-action menu](https://raw.githubusercontent.com/kiakimov/opencode-flat-review/main/assets/screenshots/inline-comments.jpg)
+
+</details>
+
+<details>
+<summary>Plugin settings</summary>
+
+![Flat Review settings for refresh, staging, commit generation and custom actions](https://raw.githubusercontent.com/kiakimov/opencode-flat-review/main/assets/screenshots/settings.jpg)
+
+</details>
+
 ## Install
 
 Tested with OpenCode Desktop/server **2.4.4** and `opencode-multi-repo-vcs` **1.0.2**.
