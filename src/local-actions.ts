@@ -16,7 +16,7 @@ export async function launchLocalAction(
   if (!Number.isInteger(input.action) || input.action < 0 || input.action >= parsed.actions.length) throw new Error("Invalid local action.")
   const action = parsed.actions[input.action]
   if (!("command" in action) || !action.local) throw new Error("The action is not configured for local execution.")
-  const values = actionVariables(input.repository, input.file, input.message, input.description)
+  const values = actionVariables(input.repository, input.file, input.message, input.description, input.prompt)
   const [command, ...args] = buildActionArgs(action, values)
   await new Promise<void>((resolve, reject) => {
     const child = start(command, args, { cwd: values.repository, detached: true, stdio: "ignore", shell: false })

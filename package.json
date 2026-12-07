@@ -1,6 +1,6 @@
 {
   "name": "opencode-flat-review",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "Working-tree review through the selected OpenCode VCS provider, without a root repository.",
   "license": "MIT",

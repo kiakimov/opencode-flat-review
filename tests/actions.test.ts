@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { test } from "node:test"
-import { actionsForScope, actionVariables, buildActionArgs, buildActionCommand, defaultActionsJSON, parseActionsJSON, type CustomAction } from "../src/actions.ts"
+import { actionsForScope, actionVariables, buildActionArgs, buildActionCommand, defaultActionsJSON, parseActionsJSON, usesVariable, type CustomAction } from "../src/actions.ts"
 import { generateCommitFields } from "../src/generate.ts"
 import { runSessionCommand, withTemporarySession } from "../src/shell-actions.ts"
 import { actionClient } from "./action-fixture.ts"
@@ -40,6 +40,30 @@ test("paths and message/description stay literal shell arguments, including quot
   const command = buildActionCommand(action, values)
   assert.equal(execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" }), `${values.path}\n${message}\n${description}\n`)
   assert.deepEqual(buildActionArgs(action, values).slice(2), [values.path, message, description])
+})
+
+test("prompt variables need no flags, retain scope and substitute once as literal arguments", () => {
+  const parsed = parseActionsJSON(JSON.stringify([
+    { label: "Create branch", command: ["git", "switch", "-c", "{prompt}"] },
+    { label: "File input", command: ["tool", "{path}", "prefix-{prompt}"] },
+  ]))
+  assert.equal(parsed.error, undefined)
+  const action = parsed.actions[0] as CustomAction
+  assert.equal(usesVariable(action, "prompt"), true)
+  assert.equal(usesVariable({ label: "Plain", command: ["tool"] }, "prompt"), false)
+  assert.deepEqual(actionsForScope(parsed.actions, "repository").map((entry) => entry.label), ["Create branch"])
+  assert.deepEqual(actionsForScope(parsed.actions, "file").map((entry) => entry.label), ["File input"])
+  const prompt = `feature/' "$(printf injected)"; {message}\nsecond line`
+  const values = actionVariables("/", undefined, "not substituted", "", prompt)
+  assert.deepEqual(buildActionArgs(action, values), ["git", "switch", "-c", prompt])
+  const print = { label: "Print", command: ["printf", "%s\\n", "{prompt}", "prefix-{prompt}"] }
+  assert.equal(execFileSync("/bin/sh", ["-c", buildActionCommand(print, values)], { encoding: "utf8" }),
+    `${prompt}\nprefix-${prompt}\n`)
+  for (const prompt of ["", " "]) {
+    assert.throws(() => buildActionArgs(action, actionVariables("/", undefined, "", "", prompt)), /Prompt is required/)
+  }
+  assert.throws(() => buildActionArgs(action, actionVariables("/", undefined, "", "", "bad\0input")), /NUL/)
+  assert.throws(() => buildActionArgs(action, actionVariables("/", undefined, "", "")), /Prompt is required/)
 })
 
 test("message is required only when referenced, description is optional and repository menus use repository folder", () => {

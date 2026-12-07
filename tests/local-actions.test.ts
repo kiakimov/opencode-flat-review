@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { launchLocalAction } from "../src/local-actions.ts"
 
 const configuration = JSON.stringify([{ label: "Local app", command: ["app", "{repository}", "{path}"], local: true }])
-const input = { action: 0, configuration, repository: "/repo", file: "/repo/A File.java", message: "", description: "" }
+const input = { action: 0, configuration, repository: "/repo", file: "/repo/A File.java", message: "", description: "", prompt: "" }
 function starter(fail = false) {
   const calls: unknown[][] = []
   let unreferenced = false
@@ -38,4 +38,19 @@ test("local launch rejects stale settings, session-only entries, invalid indexes
   await assert.rejects(launchLocalAction(input, configuration, controller.signal, f.start))
   assert.equal(f.calls.length, 0)
   await assert.rejects(launchLocalAction(input, configuration, new AbortController().signal, starter(true).start), /Could not start/)
+})
+
+test("local prompt substitution stays literal and rejects missing or invalid input before spawning", async () => {
+  const configuration = JSON.stringify([{ label: "Create branch", command: ["git", "switch", "-c", "{prompt}"], local: true }])
+  const prompt = `feature/'$(printf injected) {message}`
+  const f = starter()
+  await launchLocalAction({ ...input, configuration, prompt }, configuration, new AbortController().signal, f.start)
+  assert.deepEqual(f.calls, [["git", ["switch", "-c", prompt], { cwd: "/repo", detached: true, stdio: "ignore", shell: false }]])
+  for (const prompt of ["", " "]) {
+    await assert.rejects(launchLocalAction({ ...input, configuration, prompt }, configuration, new AbortController().signal, f.start),
+      /Prompt is required/)
+  }
+  await assert.rejects(launchLocalAction({ ...input, configuration, prompt: "bad\0input" }, configuration, new AbortController().signal, f.start),
+    /NUL/)
+  assert.equal(f.calls.length, 1)
 })

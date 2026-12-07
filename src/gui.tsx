@@ -567,11 +567,7 @@ function FlatReview(props: PanelProps & {
     const index = typeof action === "boolean" ? -1 : configuration().actions.indexOf(action)
     if (typeof action !== "boolean" && index < 0) throw new Error("The action settings changed.")
     const filter = query()
-    const commands = targets.map((target) => {
-      const values = actionVariables(target.repository, target.path, actionDraft().message, actionDraft().description)
-      return { ...target, values, command: typeof action === "boolean" ?
-        stagingCommand(target.repository, target.staging, action, target.excludedPaths) : buildActionCommand(action, values) }
-    })
+    const { message, description } = actionDraft()
     const refresh = refreshAfterCommand()
     const validate = () => {
       if (typeof action === "boolean" && !prefs.value.stagingEnabled) throw new Error("Stage controls were disabled; the command was not run.")
@@ -585,6 +581,17 @@ function FlatReview(props: PanelProps & {
     const id = crypto.randomUUID()
     props.updateActionDrafts((memory) => { (memory.sessions[key] ??= emptyActionDraft()).running = id })
     try {
+      const promptTarget = targets.length > 1 ? `${targets.length} repositories` :
+        targets[0].repository.split("/").filter(Boolean).at(-1) ?? "/"
+      const prompt = typeof action !== "boolean" && usesVariable(action, "prompt") ?
+        await ctx.dialogs.prompt({ title: `${action.label} (${promptTarget})`, submit: "OK" }) : ""
+      if (prompt === undefined) return
+      validate()
+      const commands = targets.map((target) => {
+        const values = actionVariables(target.repository, target.path, message, description, prompt)
+        return { ...target, values, command: typeof action === "boolean" ?
+          stagingCommand(target.repository, target.staging, action, target.excludedPaths) : buildActionCommand(action, values) }
+      })
       if (typeof action !== "boolean" && action.confirm && !await ctx.dialogs.confirm({
         title: action.label, description: commands.map((target) => target.path ?? target.repository).join("\n"), confirm: "Run", danger: true,
       })) return
@@ -600,7 +607,7 @@ function FlatReview(props: PanelProps & {
             if (typeof action !== "boolean" && action.local) {
               await trace.run("action.local", () => ctx.main(LocalActions).run({
                 action: index, configuration: text, repository, file: target.path,
-                message: target.values.message, description: target.values.description,
+                message: target.values.message, description: target.values.description, prompt: target.values.prompt,
               }), { repository })
             } else {
               const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)])
@@ -1235,8 +1242,11 @@ export default Plugin.define({
             <p>Edit one JSON array. Each command item is one argument; do not add shell quotes around variables.
               JSON literal quotes use <code>{String.raw`\"`}</code>. A label of "-" without a command adds a separator.
               Commands with {"{path}"} are file actions; all others are repository actions.
-              Variables: {"{repository}"}, {"{folder}"}, {"{path}"}, {"{message}"} and {"{description}"}.
+              Variables: {"{repository}"}, {"{folder}"}, {"{path}"}, {"{message}"}, {"{description}"} and {"{prompt}"}.
               Message is required only when referenced. Folder is the repository for a repository menu.
+              Using {"{prompt}"} opens one input dialog titled with the action label; Cancel runs nothing.
+              The title includes the repository name or the repository count for a batch.
+              A batch uses the same input for every repository.
               Set "local": true to use Desktop main instead of session.shell; paths must exist locally.
               Set "confirm": true for destructive commands.</p>
             <details>
@@ -1245,6 +1255,7 @@ export default Plugin.define({
               { label: "Open in IDEA", command: ["idea", "{repository}", "{path}"] },
               { label: "Delete file", command: ["rm", "--", "{path}"], confirm: true },
               { label: "Commit staged", command: ["git", "commit", "-m", "{message}", "-m", "{description}"] },
+              { label: "Create branch", command: ["git", "switch", "-c", "{prompt}"] },
             ], null, 2)}</pre>
             </details>
             <textarea aria-label="Custom actions JSON" rows={16} value={ctx.stores.preferences.value.actionsJSON}

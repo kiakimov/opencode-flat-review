@@ -353,9 +353,11 @@ test("installed server and provider expose rootless working patches through the 
     git(repository, "commit", "--quiet", "-m", "Action fixture")
     await writeFile(path, "after\n")
     const otherIndex = await readFile(join(workspace, "repo-b/.git/index"))
-    const execute = (command: string[], file = path, message = "", description = "") =>
+    const execute = (command: string[], file = path, message = "", description = "", prompt = "") =>
       runSessionCommand(client, actionSession.id, buildActionCommand({ label: "Fixture", command },
-        actionVariables(repository, file, message, description)), AbortSignal.timeout(15_000))
+        actionVariables(repository, file, message, description, prompt)), AbortSignal.timeout(15_000))
+    await execute(["git", "switch", "-c", "{prompt}"], path, "", "", "feature/prompt-input")
+    assert.equal(git(repository, "branch", "--show-current"), "feature/prompt-input\n")
     await execute(["git", "add", "--", "{path}"])
     assert.match(git(repository, "diff", "--cached", "--name-only"), /quoted/)
     await execute(["git", "restore", "--staged", "--", "{path}"])

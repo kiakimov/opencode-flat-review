@@ -2,9 +2,9 @@
 export type CustomAction = { label: string; command: string[]; confirm?: boolean; local?: boolean }
 type ActionEntry = CustomAction | { label: "-" }
 export type ActionScope = "file" | "repository" | "all"
-type ActionVariables = Record<"repository" | "folder" | "path" | "message" | "description", string>
+type ActionVariables = Record<"repository" | "folder" | "path" | "message" | "description" | "prompt", string>
 
-const variableNames = new Set(["repository", "folder", "path", "message", "description"])
+const variableNames = new Set(["repository", "folder", "path", "message", "description", "prompt"])
 const variablePattern = /\{([A-Za-z]\w*)\}/g
 
 /** JSON.stringify supplies JSON quoting; shell quoting is applied only when running an action. */
@@ -82,6 +82,7 @@ export function shellCommand(repository: string, args: readonly string[]): strin
 /** Local and session execution share identical substitution and required-message validation. */
 export function buildActionArgs(action: CustomAction, values: ActionVariables): string[] {
   if (usesVariable(action, "message") && !values.message.trim()) throw new Error("Message is required for this action.")
+  if (usesVariable(action, "prompt") && !values.prompt.trim()) throw new Error("Prompt is required for this action.")
   if (usesVariable(action, "path") && !values.path) throw new Error("This action requires a file.")
   const args = action.command.map((argument) => argument.replace(variablePattern,
     (_match, variable: string) => values[variable as keyof ActionVariables]))
@@ -95,7 +96,7 @@ export function buildActionCommand(action: CustomAction, values: ActionVariables
 }
 
 /** Repository menus have no file context; their folder is the repository itself. */
-export function actionVariables(repository: string, file: string | undefined, message: string, description: string): ActionVariables {
+export function actionVariables(repository: string, file: string | undefined, message: string, description: string, prompt = ""): ActionVariables {
   const root = repository.replace(/\/+$/, "") || "/"
   if (!repository.startsWith("/") || root.includes("\0") || root.split("/").some((part) => part === ".." || part === ".")) {
     throw new Error("Invalid repository path.")
@@ -104,5 +105,5 @@ export function actionVariables(repository: string, file: string | undefined, me
     file.includes("\0") || file.split("/").some((part) => part === ".." || part === "."))) {
     throw new Error("The action file must belong to the selected repository.")
   }
-  return { repository: root, path: file ?? "", folder: file ? file.slice(0, file.lastIndexOf("/")) || "/" : root, message, description }
+  return { repository: root, path: file ?? "", folder: file ? file.slice(0, file.lastIndexOf("/")) || "/" : root, message, description, prompt }
 }

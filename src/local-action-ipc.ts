@@ -8,6 +8,7 @@ const Input = Schema.Struct({
   file: Schema.optional(Schema.String),
   message: Schema.String,
   description: Schema.String,
+  prompt: Schema.String,
 })
 
 export type LocalActionInput = typeof Input.Type

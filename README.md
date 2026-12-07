@@ -72,7 +72,7 @@ immediate check.
 Alternatively, replace the Flat Review entry with
 `"github:kiakimov/opencode-flat-review#semver:*"` to follow versioned Git tags directly.
 Both distributions include the GUI bundle. For a fixed release, use
-`"opencode-flat-review@1.1.0"` or `"github:kiakimov/opencode-flat-review#v1.1.0"`.
+`"opencode-flat-review@1.2.0"` or `"github:kiakimov/opencode-flat-review#v1.2.0"`.
 
 ### Open Flat Review
 
@@ -99,8 +99,12 @@ from the panel launcher, or run **Open Flat Review** in the command palette
 - Stage/Unstage checkboxes are enabled by default and can be disabled in settings.
   Repository checkboxes affect the whole checkout, including filtered-out files.
 - Configure **Custom actions JSON** and the **Generate prompt** in Flat Review settings.
-  Supported substitutions: `{repository}`, `{folder}`, `{path}`, `{message}`, `{description}`.
+  Supported substitutions: `{repository}`, `{folder}`, `{path}`, `{message}`, `{description}`, `{prompt}`.
+  Using `{prompt}` opens a text-input dialog titled with the action label, with **OK / Cancel**.
+  The title adds the repository name for one checkout or the repository count for a batch.
+  Cancel runs nothing; batches ask once and reuse the input for every repository.
   Actions run on the session server unless explicitly configured with `"local": true`.
+  For example: `{"label":"Create branch","command":["git","switch","-c","{prompt}"]}`.
 - **Generate** uses staged changes from all discovered repositories, the session title and
   first three user messages, and OpenCode's configured `title` agent model. Suggestions remain
   editable and never auto-commit. The split button beside the commit message runs Generate
