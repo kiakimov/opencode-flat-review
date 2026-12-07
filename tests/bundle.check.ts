@@ -40,6 +40,28 @@ test("the built GUI evaluates and registers its main IPC without any browser glo
     serverEndpoints: { get: () => undefined },
     log: { write: () => {} },
   })
-  assert.equal(provided.length, 1)
-  assert.equal((provided[0] as { id: string }).id, "opencode-flat-review.local-actions")
+  assert.deepEqual(provided.map((token) => (token as { id: string }).id), [
+    "opencode-flat-review.diagnostics", "opencode-flat-review.local-actions",
+  ])
+  for (const enabled of [false, true]) {
+    const logs: { message: string; fields: unknown }[] = []
+    let write!: (entries: { event: string; fields: Record<string, string | number | boolean> }[]) => void
+    await definition.main({
+      options: enabled ? { diagnostics: true } : {},
+      app: { version: "fixture" },
+      storage: { store: (_key: string, options: { initial: unknown }) => ({ value: options.initial }) },
+      provide: (token: { id: string }, value: { write: typeof write }) => {
+        if (token.id === "opencode-flat-review.diagnostics") write = value.write
+      },
+      log: { write: (_level: string, message: string, fields: unknown) => { logs.push({ message, fields }) } },
+    })
+    logs.length = 0
+    const entries = Array.from({ length: 110 }, (_, index) => ({ event: "event", fields: { operation: "read", index } }))
+    write(entries)
+    assert.equal(logs.length, enabled ? 101 : 0)
+    if (enabled) {
+      assert.equal(logs[0].message, "Flat Review diagnostic")
+      assert.deepEqual({ ...(logs[0].fields as Record<string, unknown>) }, { event: "event", operation: "read", index: 0 })
+    }
+  }
 })

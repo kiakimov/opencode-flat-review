@@ -1,4 +1,5 @@
 import type { OpenCodeClient } from "@opencode/client"
+import { silentDiagnostics, type Diagnostics } from "./diagnostics.ts"
 
 /** Completion is observed through the public shell events, never inferred from HTTP submission. */
 export async function runSessionCommand(
@@ -6,6 +7,7 @@ export async function runSessionCommand(
   sessionID: string,
   command: string,
   signal: AbortSignal,
+  trace: Diagnostics = silentDiagnostics,
 ): Promise<{ output: string; truncated: boolean }> {
   signal.throwIfAborted()
   const controller = new AbortController()
@@ -19,10 +21,10 @@ export async function runSessionCommand(
   let dispatched = false
   let completed = false
   try {
-    const connected = await events.next()
+    const connected = await trace.run("shell.events.connected", () => events.next(), { helperSessionID: sessionID }, requestSignal)
     if (connected.done) throw new Error("Shell event connection is unavailable.")
     requestSignal.throwIfAborted()
-    const completion = (async () => {
+    const completion = trace.run("shell.completion", async () => {
       let shellID: string | undefined
       while (true) {
         const event = await events.next()
@@ -30,19 +32,23 @@ export async function runSessionCommand(
         if (event.value.type === "server.connected" || event.value.data.sessionID !== sessionID) continue
         if (event.value.type === "session.shell.started" && event.value.data.shell.command === submitted) {
           shellID = event.value.data.shell.id
+          trace.event("shell.started", { helperSessionID: sessionID, shellID })
         }
         if (!shellID || event.value.type !== "session.shell.ended" || event.value.data.shell.id !== shellID) continue
         const { shell, output } = event.value.data
+        trace.event("shell.result", { helperSessionID: sessionID, shellID, status: shell.status, exit: shell.exit,
+          outputChars: output.output.length, truncated: output.truncated })
         completed = true
         if (shell.status !== "exited" || shell.exit !== 0) {
           throw new Error(`Command ${shell.status}, exit ${shell.exit ?? "unknown"}.\n${output.output.slice(-4_000)}`)
         }
         return { output: output.output, truncated: output.truncated }
       }
-    })()
+    }, { helperSessionID: sessionID }, requestSignal)
     dispatched = true
     const [, result] = await Promise.all([
-      Promise.resolve().then(() => client.session.shell({ sessionID, command: submitted }, { signal: requestSignal })),
+      trace.run("shell.submit", () => Promise.resolve().then(() =>
+        client.session.shell({ sessionID, command: submitted }, { signal: requestSignal })), { helperSessionID: sessionID }, requestSignal),
       completion,
     ])
     return result
@@ -54,7 +60,7 @@ export async function runSessionCommand(
     throw error
   } finally {
     controller.abort()
-    await events.return?.()
+    await trace.run("shell.events.close", async () => events.return?.(), { helperSessionID: sessionID }, null)
   }
 }
 
@@ -83,8 +89,11 @@ export async function withTemporarySession<T>(
   signal: AbortSignal,
   work: (sessionID: string) => Promise<T>,
   keepOnFailure = false,
+  trace: Diagnostics = silentDiagnostics,
 ): Promise<T> {
-  const session = await client.session.create({ location: { directory }, title }, { signal })
+  const session = await trace.run("helper.create", () =>
+    client.session.create({ location: { directory }, title }, { signal }), {}, signal)
+  trace.event("helper.created", { helperSessionID: session.id })
   let failed = false
   let failure: unknown
   try {
@@ -92,6 +101,7 @@ export async function withTemporarySession<T>(
   } catch (error) {
     failed = true
     failure = error
+    trace.event("helper.failed", { helperSessionID: session.id, retained: keepOnFailure })
     if (keepOnFailure) throw new Error(
       `Inspect command session ${session.id} (${title}): ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
@@ -101,7 +111,9 @@ export async function withTemporarySession<T>(
     if (!failed || !keepOnFailure) {
       try {
         // Cleanup gets its own deadline even when the read was cancelled.
-        await client.session.remove({ sessionID: session.id }, { signal: AbortSignal.timeout(10_000) })
+        const cleanupSignal = AbortSignal.timeout(10_000)
+        await trace.run("helper.remove", () => client.session.remove({ sessionID: session.id }, { signal: cleanupSignal }),
+          { helperSessionID: session.id }, cleanupSignal)
       } catch (error) {
         throw new Error(`${failed ? `${failure instanceof Error ? failure.message : String(failure)}\n` : ""}` +
           `Could not remove temporary session ${session.id}: ${error instanceof Error ? error.message : String(error)}`,

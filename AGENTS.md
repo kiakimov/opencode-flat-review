@@ -29,7 +29,7 @@ repository and npm package.
 |---|---|
 | `src/gui.tsx` | Plugin setup/main, panel, toolbar, settings, reactive request ownership, editor/action wiring. |
 | `src/data-source.ts`, `src/refresh.ts` | Public location/VCS status+diff reads, stable file identity, coalescing, cancellation, stale/error states and visible-only refresh. |
-| `src/repositories.ts`, `src/file-actions.ts` | Discover actual checkout ownership through public location/project APIs; read branches; validate action targets. |
+| `src/repositories.ts`, `src/file-actions.ts` | Batch read-only Git checkout ownership and current branches through helper sessions on the session server; validate action targets. |
 | `src/diff.ts` | Parse provider patches and retain old/new coordinates; source text and shared gutter sizing. Never calculate a replacement file diff. |
 | `src/context.ts`, `src/scroll.ts` | Scoped provider context loading/validation; directional reveal; source-row scroll anchoring across async responses and tooltip wrappers. |
 | `src/syntax.ts`, `src/intraline.ts`, `src/style.css` | Refractor lexical roles, bounded jsdiff word-line emphasis, themed rendering and visual wrapping. |
@@ -48,6 +48,17 @@ the whole catalog or remove grammars/icons merely because a current workspace do
 The renderer reads `props.session` reactively; async results must match the owning
 session/server/directory/client/base snapshot. Metadata lookups are bounded and cold-provider
 activation is awaited. Do not infer repository ownership from path guesses.
+Ownership batches query Git for distinct file parents; branch batches read symbolic HEAD.
+Helpers use the original session directory, not the checkout root. Bound ownership shell
+requests to 200 parents and 32,000 quoted-command characters per chunk in one helper; failed
+chunks become unresolved and a current ownership deadline must not leave old memberships actionable.
+Neither boots per-directory/checkout locations or scans for repositories independently of the
+VCS provider. Manual refresh retries
+ownership only after its working-tree read completes; branch/index reads wait for that ownership
+snapshot and must not run twice for the same refresh. Preserve forced index reads for manual
+and post-mutation refreshes, including a manual request coalesced with an existing read.
+Unchanged automatic refreshes sample branches about every 30 seconds; focus and branch events
+still force branch reads, and manual/post-mutation refreshes remain immediate.
 
 ## Current UI contracts
 

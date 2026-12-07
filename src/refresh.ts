@@ -15,4 +15,20 @@ export function pollingIntervalMs(value: string): number | undefined {
 export function stagingRefreshDue(previous: readonly FileDiffInfo[] | undefined, next: readonly FileDiffInfo[], sampledAt: number, now: number) {
   return previous !== next || now - sampledAt >= 30_000
 }
+
+/** Keep refresh scheduling decisions shared with tests; ownership completion starts its own metadata reads. */
+export function metadataRefreshPlan(
+  reasons: readonly string[], ownershipReady: boolean, branchesDue: boolean, stagingDue: boolean,
+) {
+  const retryOwnership = reasons.includes("manual")
+  const afterMutation = reasons.includes("post-command")
+  const waitForOwnership = retryOwnership || !ownershipReady
+  return {
+    retryOwnership,
+    waitForOwnership,
+    branches: !waitForOwnership && (branchesDue || afterMutation ||
+      reasons.includes("focus") || reasons.includes("event:vcs.branch.updated")),
+    staging: !waitForOwnership && (stagingDue || afterMutation),
+  }
+}
 import type { FileDiffInfo } from "@opencode/client"

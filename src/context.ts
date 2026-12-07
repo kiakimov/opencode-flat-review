@@ -1,6 +1,7 @@
 import type { FileDiffInfo, OpenCodeClient } from "@opencode/client"
 import { unwrap } from "solid-js/store"
 import { absoluteFile, parsePatch, type DiffLine } from "./diff.ts"
+import { silentDiagnostics, type Diagnostics } from "./diagnostics.ts"
 
 export const DEFAULT_CONTEXT = 3
 export const CONTEXT_LOOKAHEAD = 1
@@ -123,6 +124,7 @@ export async function loadFileContext(
   file: FileDiffInfo,
   context: number,
   signal: AbortSignal,
+  trace: Diagnostics = silentDiagnostics,
 ): Promise<FileDiffInfo> {
   const absolute = absoluteFile(root, file.file)
   if (!absolute || !Number.isSafeInteger(context) || context < DEFAULT_CONTEXT ||
@@ -133,33 +135,37 @@ export async function loadFileContext(
   const events = client.event.subscribe({ types: ["plugin.updated"], signal })[Symbol.asyncIterator]()
   try {
     // Establish the live subscription before booting a previously unopened directory.
-    await events.next()
-    const metadata = await client.location.get({ location: { directory } }, { signal })
+    await trace.run("context.events.connected", () => events.next(), {}, signal)
+    const metadata = await trace.run("context.location.get", () => client.location.get({ location: { directory } }, { signal }), { directory }, signal)
     const scope = metadata.project.directory
     const base = root.replace(/\/+$/, "") || "/"
     if (scope !== base && !scope.startsWith(base === "/" ? "/" : `${base}/`)) {
       throw new Error("Context resolved outside the review workspace.")
     }
-    let info = await client.vcs.get({ location: { directory } }, { signal })
+    const read = () => trace.run("context.vcs.get", () => client.vcs.get({ location: { directory } }, { signal }), { directory }, signal)
+    let info = await read()
     while (!info.data.provider) {
-      const event = await events.next()
+      const event = await trace.run("context.provider.wait", () => events.next(), { directory }, signal)
       if (event.done) throw new Error("The directory's VCS provider is unavailable.")
       if (event.value.type !== "plugin.updated" || event.value.location && event.value.location.directory !== directory) continue
-      info = await client.vcs.get({ location: { directory } }, { signal })
+      info = await read()
     }
-    const result = await client.vcs.diff({
+    const result = await trace.run("context.vcs.diff", () => client.vcs.diff({
       location: { directory }, mode: "working", context, untracked: "files",
-    }, { signal })
+    }, { signal }), { directory, context }, signal)
+    trace.event("context.result", () => ({ files: result.data.length, patchChars: result.data.reduce((sum, row) => sum + row.patch.length, 0) }))
     const found = result.data.find((row) => absoluteFile(scope, row.file) === absolute)
     if (!found || found.additions !== file.additions || found.deletions !== file.deletions ||
       /^@@ /m.test(file.patch) && !/^@@ /m.test(found.patch)) {
+      trace.event("context.rejected", { reason: "snapshot-mismatch-or-omitted" })
       throw new Error("The file changed or its patch is unavailable. Refresh and retry.")
     }
     if (context === FULL_CONTEXT && !completeContext(found)) {
+      trace.event("context.rejected", { reason: "incomplete-full-context" })
       throw new Error("The provider did not return a complete file patch. The existing preview is preserved; refresh or ⌘-click the arrow to retry.")
     }
     return { ...found, file: file.file }
   } finally {
-    await events.return?.()
+    await trace.run("context.events.close", async () => events.return?.(), {}, null)
   }
 }

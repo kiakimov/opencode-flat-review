@@ -2,6 +2,7 @@ import type { OpenCodeClient } from "@opencode/client"
 import { shellCommand } from "./actions.ts"
 import { absoluteFile } from "./diff.ts"
 import { runSessionCommand, withTemporarySession } from "./shell-actions.ts"
+import { silentDiagnostics, type Diagnostics } from "./diagnostics.ts"
 
 export interface StagedFile {
   staged: boolean
@@ -56,23 +57,26 @@ export async function readStaging(
   directory: string,
   repositories: readonly string[],
   signal: AbortSignal,
+  trace: Diagnostics = silentDiagnostics,
 ): Promise<Record<string, StagedRepository | { error: string }>> {
   return withTemporarySession(client, directory, "Flat Review: stage status", signal, async (sessionID) => {
     const result: Record<string, StagedRepository | { error: string }> = {}
     for (const repository of new Set(repositories)) {
       signal.throwIfAborted()
       try {
-        const status = await runSessionCommand(client, sessionID,
-          shellCommand(repository, ["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]), signal)
+        const status = await trace.run("staging.repository", (child) => runSessionCommand(client, sessionID,
+          shellCommand(repository, ["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]), signal, child),
+        { repository }, signal)
         if (status.truncated) throw new Error("Git status output was truncated.")
-        result[repository] = parseStaging(status.output)
+        result[repository] = trace.measure("staging.parse", () => parseStaging(status.output), { repository, outputChars: status.output.length })
       } catch (error) {
+        trace.event("staging.repository.failed", { repository, errorType: error instanceof Error ? error.name : typeof error, aborted: signal.aborted })
         if (signal.aborted) throw error
         result[repository] = { error: error instanceof Error ? error.message : String(error) }
       }
     }
     return result
-  })
+  }, false, trace)
 }
 
 /** Only index changes are reset; working files, including untracked additions, are never removed. */

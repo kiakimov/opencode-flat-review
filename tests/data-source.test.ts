@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { ReviewDataSource, stableFiles, type ReviewTarget } from "../src/data-source.ts"
 import type { FileDiffInfo } from "@opencode/client"
+import { createDiagnostics, type DiagnosticEntry } from "../src/diagnostics.ts"
 
 const row: FileDiffInfo = { file: "repo-a/src/Example.java", patch: "@@ -1 +1 @@\n-old\n+new\n", additions: 1, deletions: 1, status: "modified" }
 
@@ -107,6 +108,28 @@ test("provider startup is loading, and a later refresh recovers without a branch
   source.dispose()
 })
 
+test("provider startup diagnostics expose existing plugin states and the loading deadline without extra reads", async () => {
+  const f = fixture({ plugins: [{ state: { status: "active" } }, { state: { status: "failed" } }] })
+  f.client.vcs.get = async () => ({ location: { directory: "/remote/workspace" }, data: { branch: {} } })
+  const entries: DiagnosticEntry[] = []
+  let now = 0
+  const source = new ReviewDataSource(() => now, createDiagnostics((entry) => entries.push(entry)))
+  source.setTarget(f.target)
+  await source.refresh()
+  now = 10_001
+  await source.refresh()
+  const pending = entries.filter((entry) => entry.fields.operation === "provider.pending")
+  assert.equal(pending.length, 2)
+  assert.equal(pending[0].fields.loading, true)
+  assert.equal(pending[0].fields.failed, true)
+  assert.equal(pending[0].fields.plugins, 2)
+  assert.equal(pending[0].fields.pluginStates, '{"active":1,"failed":1}')
+  assert.equal(pending[1].fields.loading, false)
+  assert.equal(pending[1].fields.sinceTargetMs, 10_001)
+  assert.equal(f.calls.some((call) => call.operation === "diff"), false)
+  source.dispose()
+})
+
 test("overlapping refreshes share one request and unchanged files preserve identity", async () => {
   let finish!: (value: { data: FileDiffInfo[] }) => void
   const wait = new Promise<{ data: FileDiffInfo[] }>((resolve) => { finish = resolve })
@@ -121,6 +144,32 @@ test("overlapping refreshes share one request and unchanged files preserve ident
   await source.refresh()
   assert.equal(source.state.files, files)
   assert.equal(f.calls.filter((call) => call.operation === "diff").length, 2)
+  source.dispose()
+})
+
+test("manual refresh coalesced with an existing read keeps its metadata resampling reason", async () => {
+  let finish!: (value: { data: FileDiffInfo[] }) => void
+  const f = fixture({ diff: () => new Promise((resolve) => { finish = resolve }) })
+  const source = new ReviewDataSource()
+  source.setTarget(f.target)
+  await Promise.resolve()
+  const pending = source.refresh("manual")
+  finish({ data: [row] })
+  await pending
+  assert.deepEqual(source.state.refreshReasons, ["target", "manual"])
+  assert.equal(f.calls.filter((call) => call.operation === "diff").length, 1)
+  source.dispose()
+})
+
+test("post-command read provenance distinguishes mutations from read-only generation metadata", async () => {
+  const f = fixture()
+  const source = new ReviewDataSource()
+  source.setTarget(f.target)
+  await source.refresh()
+  await source.refreshAfterCommand()
+  assert.deepEqual(source.state.refreshReasons, ["post-command"])
+  await source.refreshAfterCommand("post-command-read")
+  assert.deepEqual(source.state.refreshReasons, ["post-command-read"])
   source.dispose()
 })
 

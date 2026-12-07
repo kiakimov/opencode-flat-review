@@ -1,5 +1,6 @@
 import type { FileDiffInfo, OpenCodeClient, VcsFileStatus } from "@opencode/client"
 import { DEFAULT_CONTEXT, CONTEXT_LOOKAHEAD } from "./context.ts"
+import { silentDiagnostics, type Diagnostics } from "./diagnostics.ts"
 
 export interface ReviewTarget {
   serverID: string
@@ -16,6 +17,8 @@ export interface ReviewState {
   files: readonly FileDiffInfo[]
   warnings: readonly string[]
   message?: string
+  /** Reasons joined by the completed read, including a manual request coalesced with an event refresh. */
+  refreshReasons?: readonly string[]
 }
 
 /** Preserve row identity so polling does not remount unchanged, expanded diffs. */
@@ -41,17 +44,21 @@ function completeFiles(status: readonly VcsFileStatus[], diffs: readonly FileDif
 /** One cancellable refresh at a time; no filesystem access, provider registration, or Git commands. */
 export class ReviewDataSource {
   #now: () => number
+  #diagnostics: Diagnostics
   #target?: ReviewTarget
   #generation = 0
   #started = 0
   #failures = 0
-  #request?: { controller: AbortController; promise: Promise<void> }
+  #request?: { controller: AbortController; promise: Promise<void>; reasons: Set<string> }
   #listeners = new Set<(state: ReviewState) => void>()
   #state: ReviewState = {
     status: "loading", refreshing: false, files: [], warnings: [],
   }
 
-  constructor(now: () => number = Date.now) { this.#now = now }
+  constructor(now: () => number = Date.now, diagnostics: Diagnostics = silentDiagnostics) {
+    this.#now = now
+    this.#diagnostics = diagnostics
+  }
 
   get state() { return this.#state }
 
@@ -73,6 +80,7 @@ export class ReviewDataSource {
   }
 
   #publish(state: ReviewState) {
+    this.#diagnostics.event("review.state", { status: state.status, refreshing: state.refreshing, files: state.files.length })
     this.#state = state
     for (const listener of this.#listeners) listener(state)
   }
@@ -93,26 +101,34 @@ export class ReviewDataSource {
       status: target?.connected ? "loading" : "disconnected",
       refreshing: false, message: undefined,
     })
-    if (target?.connected) void this.refresh()
+    if (target?.connected) void this.refresh("target")
   }
 
-  refresh(): Promise<void> {
-    if (this.#request) return this.#request.promise
+  refresh(reason = "unspecified"): Promise<void> {
+    if (this.#request) {
+      this.#request.reasons.add(reason)
+      this.#diagnostics.event("refresh.coalesced", { reason })
+      return this.#request.promise
+    }
     const target = this.#target
     if (!target?.connected) return Promise.resolve()
     const generation = this.#generation
+    const reasons = new Set([reason])
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
     const previous = this.#state
     this.#publish({ ...previous, refreshing: true })
-    const promise = this.#load(target, signal).then(
+    const promise = this.#diagnostics.run("refresh", (trace) => this.#load(target, signal, trace),
+      { reason, serverID: target.serverID, directory: target.directory }, signal).then(
       (state) => {
         if (generation !== this.#generation || controller.signal.aborted) return
         this.#failures = 0
         this.#publish({
           ...state,
+          refreshReasons: [...reasons],
           root: state.root ?? previous.root,
-          files: state.status === "ready" ? stableFiles(previous.files, state.files) : previous.files,
+          files: state.status === "ready" ? this.#diagnostics.measure("files.reconcile", () => stableFiles(previous.files, state.files),
+            { files: state.files.length }) : previous.files,
         })
       },
       (error: unknown) => {
@@ -136,25 +152,32 @@ export class ReviewDataSource {
     ).finally(() => {
       if (generation === this.#generation) this.#request = undefined
     })
-    this.#request = { controller, promise }
+    this.#request = { controller, promise, reasons }
     return promise
   }
 
   /** A command must not reuse a read that began before it finished. */
-  async refreshAfterCommand(): Promise<void> {
+  async refreshAfterCommand(reason = "post-command"): Promise<void> {
     const generation = this.#generation
     await this.#request?.promise
-    if (generation === this.#generation) await this.refresh()
+    if (generation === this.#generation) await this.refresh(reason)
   }
 
-  async #load(target: ReviewTarget, signal: AbortSignal): Promise<ReviewState> {
+  async #load(target: ReviewTarget, signal: AbortSignal, trace: Diagnostics): Promise<ReviewState> {
     const location = { directory: target.directory }
     const options = { signal }
-    const info = await target.client.vcs.get({ location }, options)
+    const info = await trace.run("vcs.get", () => target.client.vcs.get({ location }, options))
+    trace.event("provider.result", { provider: info.data.provider ?? "none" })
     if (!info.data.provider) {
-      const plugins = await target.client.plugin.list({ location }, options)
-      const loading = this.#now() - this.#started < 10_000
+      const plugins = await trace.run("plugin.list", () => target.client.plugin.list({ location }, options))
+      const sinceTargetMs = this.#now() - this.#started
+      const loading = sinceTargetMs < 10_000
       const failed = plugins.data.some((plugin) => plugin.state.status === "failed")
+      trace.event("provider.pending", () => {
+        const states: Record<string, number> = {}
+        for (const plugin of plugins.data) states[plugin.state.status] = (states[plugin.state.status] ?? 0) + 1
+        return { plugins: plugins.data.length, pluginStates: JSON.stringify(states), failed, loading, sinceTargetMs }
+      })
       return {
         status: loading ? "loading" : "unavailable", refreshing: false,
         files: [], warnings: [],
@@ -163,10 +186,12 @@ export class ReviewDataSource {
       }
     }
     const [metadata, status, diff] = await Promise.all([
-      target.client.location.get({ location }, options),
-      target.client.vcs.status({ location }, options),
-      target.client.vcs.diff({ location, mode: "working", context: DEFAULT_CONTEXT + CONTEXT_LOOKAHEAD, untracked: "files" }, options),
+      trace.run("location.get", () => target.client.location.get({ location }, options)),
+      trace.run("vcs.status", () => target.client.vcs.status({ location }, options)),
+      trace.run("vcs.diff", () => target.client.vcs.diff({ location, mode: "working", context: DEFAULT_CONTEXT + CONTEXT_LOOKAHEAD, untracked: "files" }, options)),
     ])
+    trace.event("refresh.result", () => ({ statusFiles: status.data.length, diffFiles: diff.data.length,
+      patchChars: diff.data.reduce((sum, file) => sum + file.patch.length, 0) }))
     const warnings: string[] = []
     if (status.data.some((file) => !diff.data.some((row) => row.file === file.file))) {
       warnings.push("Some files have no patch. The provider may have limited its output, or files changed during refresh.")
@@ -180,6 +205,7 @@ export class ReviewDataSource {
 
   /** Hidden panels stop work but retain their same-workspace rows and scroll anchors. */
   pause() {
+    this.#diagnostics.event("refresh.pause", { inFlight: !!this.#request })
     this.#generation++
     this.#request?.controller.abort()
     this.#request = undefined

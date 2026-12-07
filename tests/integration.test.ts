@@ -18,6 +18,7 @@ import { actionVariables, buildActionCommand } from "../src/actions.ts"
 import { runSessionCommand, withTemporarySession } from "../src/shell-actions.ts"
 import { generateCommitFields } from "../src/generate.ts"
 import { readStaging, stagingCommand } from "../src/staging.ts"
+import { createDiagnostics, type DiagnosticEntry } from "../src/diagnostics.ts"
 
 // Only these freshly allocated fixtures create repositories or commits.
 test("installed server and provider expose rootless working patches through the public client", {
@@ -150,25 +151,32 @@ test("installed server and provider expose rootless working patches through the 
     refs: git(join(workspace, repo), "show-ref"),
     index: await readFile(join(workspace, repo, ".git/index")),
   })))
-  const source = new ReviewDataSource()
+  const traceEntries: DiagnosticEntry[] = []
+  const trace = createDiagnostics((entry) => traceEntries.push(entry))
+  const source = new ReviewDataSource(Date.now, trace)
   source.setTarget({ serverID: url, client, directory: workspace, connected: true })
   await source.refresh()
   assert.equal(source.state.status, "ready")
   assert.deepEqual(source.state.files.map((file) => file.file), ["repo-a/sample.txt", "repo-b/sample.txt"])
   assert.deepEqual(source.state.files.map((file) => file.patch), diff.data.map((file) => file.patch))
+  assert.equal(traceEntries.some((entry) => entry.fields.operation === "vcs.diff" && entry.fields.phase === "end"), true)
+  assert.equal(JSON.stringify(traceEntries).includes("before repo-"), false)
   const projectIDsBeforeLookup = new Set((await client.project.list()).map((project) => project.id))
+  const locationsBeforeLookup = (await client.debug.location.list()).map((entry) => entry.directory).sort()
   for (const repo of ["repo-a", "repo-b"]) {
-    assert.equal(await repositoryForFile(client, source.state.root!, `${repo}/sample.txt`, AbortSignal.timeout(10_000)), join(workspace, repo))
+    assert.equal(await repositoryForFile(client, workspace, source.state.root!, `${repo}/sample.txt`, AbortSignal.timeout(10_000)), join(workspace, repo))
   }
   const discovered = (await client.project.list()).filter((project) => !projectIDsBeforeLookup.has(project.id))
-  assert.deepEqual(discovered.map((project) => project.canonical).sort(), ["repo-a", "repo-b"].map((repo) => join(workspace, repo)))
-  t.diagnostic("Public per-file discovery registers nested project entries; the parent workspace identity remains unchanged.")
-  const memberships = await resolveRepositories(client, source.state.root!, source.state.files.map((file) => file.file), AbortSignal.timeout(10_000))
+  assert.deepEqual(discovered, [])
+  t.diagnostic("Ownership helpers do not register source-directory or checkout locations; the parent workspace identity remains unchanged.")
+  const memberships = await resolveRepositories(client, workspace, source.state.root!, source.state.files.map((file) => file.file), AbortSignal.timeout(10_000))
   const groups = repositoryGroups(source.state.files, memberships)
   assert.deepEqual([...groups.keys()], ["repo-a", "repo-b"].map((repo) => join(workspace, repo)))
   assert.deepEqual([...groups.values()].map((files) => files.length), [1, 1])
-  const branches = await loadRepositoryBranches(client, [...groups.keys()], AbortSignal.timeout(10_000))
+  const branches = await loadRepositoryBranches(client, workspace, workspace, [...groups.keys()], AbortSignal.timeout(10_000))
   assert.deepEqual(Object.values(branches), ["main", "main"])
+  assert.deepEqual((await client.debug.location.list()).map((entry) => entry.directory).sort(), locationsBeforeLookup)
+  t.diagnostic("Ownership and branch batches created zero additional server locations.")
   assert.deepEqual(await client.location.get({ location }), metadata)
   const project = (await client.project.list()).find((project) => project.id === metadata.project.id)
   assert.equal(project?.vcs, undefined)
@@ -190,33 +198,17 @@ test("installed server and provider expose rootless working patches through the 
 
   await t.test("committed feature-branch differences never appear as uncommitted changes", async () => {
     const directory = join(workspace, "repo-a")
-    const controller = new AbortController()
-    const events = client.event.subscribe({
-      types: ["vcs.branch.updated"], signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-    })[Symbol.asyncIterator]()
-    try {
-      await events.next()
-      git(directory, "switch", "--quiet", "-c", "feature")
-      await writeFile(join(directory, "sample.txt"), "committed branch-only change\n")
-      git(directory, "add", "sample.txt")
-      git(directory, "commit", "--quiet", "-m", "Committed branch-only fixture")
-      let updated = false
-      while (!updated) {
-        const event = await events.next()
-        if (event.done) throw new Error("Branch update was not observed.")
-        updated = event.value.type === "vcs.branch.updated" && event.value.location?.directory === directory &&
-          event.value.data.branch === "feature"
-      }
-      await source.refresh()
-      assert.equal(source.state.status, "ready")
-      assert.deepEqual(source.state.files, [])
-      const branches = await loadRepositoryBranches(client, [directory, join(workspace, "repo-b")], AbortSignal.timeout(10_000))
-      assert.equal(branches[directory], "feature")
-      assert.equal(branches[join(workspace, "repo-b")], "main")
-    } finally {
-      controller.abort()
-      await events.return?.()
-    }
+    // Branch refresh must not depend on watchers in checkout locations we intentionally never boot.
+    git(directory, "switch", "--quiet", "-c", "feature")
+    await writeFile(join(directory, "sample.txt"), "committed branch-only change\n")
+    git(directory, "add", "sample.txt")
+    git(directory, "commit", "--quiet", "-m", "Committed branch-only fixture")
+    await source.refresh("manual")
+    assert.equal(source.state.status, "ready")
+    assert.deepEqual(source.state.files, [])
+    const branches = await loadRepositoryBranches(client, workspace, workspace, [directory, join(workspace, "repo-b")], AbortSignal.timeout(10_000))
+    assert.equal(branches[directory], "feature")
+    assert.equal(branches[join(workspace, "repo-b")], "main")
   })
 
   await t.test("deep Unicode paths, untracked, staged addition, deletion, rename, binary and large patches", async () => {
@@ -283,7 +275,10 @@ test("installed server and provider expose rootless working patches through the 
     assert.equal(source.state.root, checkout)
     const file = source.state.files.find((file) => file.file === "src/Example.java")
     assert.ok(file)
-    assert.equal(await repositoryForFile(client, source.state.root!, file.file, AbortSignal.timeout(10_000)), checkout)
+    const beforeMetadata = (await client.debug.location.list()).map((entry) => entry.directory).sort()
+    assert.equal(await repositoryForFile(client, directory, source.state.root!, file.file, AbortSignal.timeout(10_000)), checkout)
+    assert.equal((await loadRepositoryBranches(client, directory, checkout, [checkout], AbortSignal.timeout(10_000)))[checkout], "linked-fixture")
+    assert.deepEqual((await client.debug.location.list()).map((entry) => entry.directory).sort(), beforeMetadata)
     assert.match(file.patch, /\+linked worktree modification/)
     const absolute = absoluteFile(source.state.root, file.file)
     assert.equal(absolute, join(directory, "Example.java"))

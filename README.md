@@ -72,7 +72,7 @@ immediate check.
 Alternatively, replace the Flat Review entry with
 `"github:kiakimov/opencode-flat-review#semver:*"` to follow versioned Git tags directly.
 Both distributions include the GUI bundle. For a fixed release, use
-`"opencode-flat-review@1.0.0"` or `"github:kiakimov/opencode-flat-review#v1.0.0"`.
+`"opencode-flat-review@1.1.0"` or `"github:kiakimov/opencode-flat-review#v1.1.0"`.
 
 ### Open Flat Review
 
@@ -123,6 +123,13 @@ from the panel launcher, or run **Open Flat Review** in the command palette
 - Missing rootless changes: check that `opencode-multi-repo-vcs` is loaded on the session
   server, has `"takeover": "always"`, and scans the repository directories. Do not initialize
   a dummy root repository.
+- Checkout ownership and current branches are read in read-only Git batches on the session
+  server, without activating a server location for every source directory or checkout.
+  Helpers stay at the original session directory, including subdirectory sessions. Large
+  ownership requests are chunked within one helper; failed chunks remain explicitly unresolved.
+  Unchanged automatic refreshes sample branch metadata about every 30 seconds; focus, manual,
+  post-action and branch-change refreshes update it immediately.
+  Working-tree status/diffs and expanded context still come from the selected VCS provider.
 - File events may not cover every nested repository. With periodic refresh off, use
   **Refresh**, return focus to the window, or enable periodic refresh to pick up such changes.
 
@@ -142,6 +149,16 @@ npm run test:integration
 
 For local development, configure your clone as a local plugin directory and use
 `npm run dev` for rebuild-on-save. Do not commit machine-specific plugin configuration.
+
+For temporary performance diagnostics, set `"options": { "diagnostics": true }` on the
+Flat Review plugin entry. Desktop logs marked `Flat Review diagnostic` include parent-linked
+operation IDs, request/refresh reasons, durations, cancellation and five-second slow-work
+markers, busy-state contributors, and slow preview preparation/UI timer delays. Writes are
+batched with a bounded queue; failures never block review. Logs include session IDs and paths,
+but not source, diffs, prompts, shell arguments/output or error messages. Disable the option
+after reproducing the issue; it is off by default. UI timer delays are not a server CPU profile.
+When disabled, diagnostic statistics are not evaluated and diagnostics create no timers,
+spans, clock reads or IPC traffic.
 
 Integration checks build the GUI, check DOM-free main-process loading, and use an isolated
 server with disposable Git fixtures. See

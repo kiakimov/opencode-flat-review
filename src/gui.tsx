@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { batch, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unwrap } from "solid-js/store"
 import {
   Command, createKeyed, createLatest, MenuItem, Panel, Plugin, SettingsPage, Store, Style, usePanel,
@@ -9,7 +9,7 @@ import type { FileDiffInfo, OpenCodeClient } from "@opencode/client"
 import { ReviewDataSource, type ReviewState } from "./data-source.ts"
 import { absoluteFile, numberColumnDigits, parsePatch, sourceText, type DiffLine } from "./diff.ts"
 import { pruneExpansion, setExpanded, viewForWorkspace, type ReviewViewMemory, type ReviewViewState } from "./expansion.ts"
-import { isReviewEvent, pollingIntervalMs, stagingRefreshDue } from "./refresh.ts"
+import { isReviewEvent, metadataRefreshPlan, pollingIntervalMs, stagingRefreshDue } from "./refresh.ts"
 import { clickLines, isLineSelected, linePoint, type LineSelection } from "./comments.ts"
 import { repositoryForFile } from "./file-actions.ts"
 import { DEFAULT_CONTEXT, CONTEXT_LOOKAHEAD, MAX_CONTEXT, FULL_CONTEXT, contextSegments, loadFileContext, matchesContext, visibleContext } from "./context.ts"
@@ -28,6 +28,8 @@ import css from "./style.css?inline"
 import commentFilled from "./icons/comment-filled.svg?raw"
 import { applySent, buildNoticeAnchors, detachNotice, noticeForLine, noticesForFile, type NoticeState, type ReviewNotice } from "./notices.ts"
 import { attachInlineComment, matchesPending, pendingOverlaps, prepareComment, type InlineCommentState, type PendingComment } from "./inline-comments.ts"
+import { createDiagnostics, diagnosticWriter, silentDiagnostics, type DiagnosticEntry, type Diagnostics } from "./diagnostics.ts"
+import { DiagnosticLog } from "./diagnostics-ipc.ts"
 
 const preferences = {
   pollingEnabled: false,
@@ -129,10 +131,15 @@ function FlatReview(props: PanelProps & {
   inlineState: InlineCommentState; updateInline: (change: (state: InlineCommentState) => void) => void
   viewState: ReviewViewMemory; updateViews: (change: (state: ReviewViewMemory) => void) => void
   actionDrafts: ActionDraftMemory; updateActionDrafts: (change: (state: ActionDraftMemory) => void) => void
+  diagnosticWrite?: (entry: DiagnosticEntry) => void
 }) {
   const ctx = props.ctx
   const frame = usePanel()
-  const source = new ReviewDataSource()
+  const panelID = props.diagnosticWrite ? crypto.randomUUID() : ""
+  const diagnostics = props.diagnosticWrite ? createDiagnostics(props.diagnosticWrite, () => untrack(() => ({
+    panelID, sessionID: props.session.id, serverID: props.session.server.id, directory: props.session.directory,
+  }))) : silentDiagnostics
+  const source = new ReviewDataSource(Date.now, diagnostics)
   const [state, setState] = createSignal<ReviewState>(source.state)
   const [contextRequests, setContextRequests] = createSignal(0)
   const trackContext = () => {
@@ -186,31 +193,48 @@ function FlatReview(props: PanelProps & {
   const [groupingAttempt, setGroupingAttempt] = createSignal(0)
   const groupingTarget = createMemo(() => frame.visible() && !!reviewRoot() &&
     props.session.server.connected && {
-      key: workspaceKey(), root: reviewRoot()!, client: props.session.server.client,
+      key: workspaceKey(), directory: props.session.directory, root: reviewRoot()!, client: props.session.server.client,
       paths: repositoryPaths(), attempt: groupingAttempt(),
     })
-  const membership = createLatest(groupingTarget, async (current, signal) => ({
-    key: current.key, root: current.root, client: current.client,
-    repositories: await resolveRepositories(current.client, current.root, JSON.parse(current.paths),
-      AbortSignal.any([signal, ctx.signal, AbortSignal.timeout(20_000)])),
-  }))
+  const membership = createLatest(groupingTarget, (current, signal) => diagnostics.run("repositories", async (trace) => {
+    const paths = JSON.parse(current.paths) as string[]
+    let repositories: Record<string, string | undefined>
+    try {
+      repositories = await resolveRepositories(current.client, current.directory, current.root, paths,
+        AbortSignal.any([signal, ctx.signal, AbortSignal.timeout(20_000)]), trace)
+    } catch (error) {
+      if (signal.aborted || ctx.signal.aborted) throw error
+      // A current-workspace deadline must not leave the previous ownership/index snapshot actionable.
+      trace.event("repositories.unavailable", { errorType: error instanceof Error ? error.name : typeof error })
+      repositories = Object.fromEntries(paths.map((path) => [path, undefined]))
+    }
+    return { key: current.key, root: current.root, client: current.client,
+      paths: current.paths, attempt: current.attempt, repositories }
+  }, { attempt: current.attempt, root: current.root }, signal))
   const repositories = createMemo(() => {
     const latest = membership.latest
     return latest && latest.key === workspaceKey() && latest.root === state().root &&
       unwrap(latest.client) === unwrap(props.session.server.client) ? latest.repositories : undefined
   })
+  const metadataReady = createMemo(() => !!repositories() && !membership.loading &&
+    membership.latest?.paths === repositoryPaths() && membership.latest.attempt === groupingAttempt())
   const branchRoots = createMemo(() => JSON.stringify([...new Set(Object.values(repositories() ?? {})
     .filter((repository): repository is string => !!repository))]))
   const [branchRefresh, setBranchRefresh] = createSignal(0)
-  const branchTarget = createMemo(() => frame.visible() && props.session.server.connected && repositories() && {
-    key: workspaceKey(), root: reviewRoot(), client: props.session.server.client,
+  let branchStartedAt = 0
+  let branchFiles: readonly FileDiffInfo[] | undefined
+  const branchTarget = createMemo(() => frame.visible() && props.session.server.connected && metadataReady() && branchRoots() !== "[]" && {
+    key: workspaceKey(), directory: props.session.directory, root: reviewRoot(), client: props.session.server.client,
     roots: branchRoots(), attempt: branchRefresh(),
   })
-  const branchInfo = createLatest(branchTarget, async (current, signal) => ({
-    key: current.key, root: current.root, client: current.client, roots: current.roots,
-    branches: await loadRepositoryBranches(current.client, JSON.parse(current.roots),
-      AbortSignal.any([signal, ctx.signal])),
-  }))
+  const branchInfo = createLatest(branchTarget, (current, signal) => {
+    branchStartedAt = Date.now()
+    return diagnostics.run("branches", async (trace) => ({
+      key: current.key, root: current.root, client: current.client, roots: current.roots,
+      branches: await loadRepositoryBranches(current.client, current.directory, current.root!, JSON.parse(current.roots),
+        AbortSignal.any([signal, ctx.signal]), trace),
+    }), () => ({ attempt: current.attempt, repositories: JSON.parse(current.roots).length }), signal)
+  })
   const [branchQueued, setBranchQueued] = createSignal(false)
   createKeyed(() => branchQueued() && !branchInfo.loading && branchTarget(), () => {
     setBranchQueued(false)
@@ -225,20 +249,21 @@ function FlatReview(props: PanelProps & {
   let stagingStartedAt = 0
   let stagingFiles: readonly FileDiffInfo[] | undefined
   const stagingTarget = createMemo(() => prefs.value.stagingEnabled && frame.visible() && props.session.server.connected &&
-    repositories() && branchRoots() !== "[]" && {
+    metadataReady() && branchRoots() !== "[]" && {
       key: workspaceKey(), root: reviewRoot(), client: props.session.server.client,
       directory: props.session.directory, roots: branchRoots(), attempt: stagingRefresh(),
     })
   const staging = createLatest(stagingTarget, async (current, signal) => {
     stagingStartedAt = Date.now()
-    return {
+    return diagnostics.run("staging", async (trace) => ({
       key: current.key, root: current.root, client: current.client, roots: current.roots,
       repositories: await readStaging(current.client, current.directory, JSON.parse(current.roots),
-        AbortSignal.any([signal, ctx.signal, AbortSignal.timeout(20_000)])),
-    }
+        AbortSignal.any([signal, ctx.signal, AbortSignal.timeout(20_000)]), trace),
+    }), () => ({ attempt: current.attempt, repositories: JSON.parse(current.roots).length }), signal)
   })
   const [stagingQueued, setStagingQueued] = createSignal(false)
-  const requestStaging = () => {
+  const requestStaging = (reason = "unspecified") => {
+    diagnostics.event("staging.request", { reason, loading: staging.loading })
     if (!prefs.value.stagingEnabled || state().status !== "ready") return
     if (staging.loading) setStagingQueued(true)
     else setStagingRefresh((value) => value + 1)
@@ -266,20 +291,34 @@ function FlatReview(props: PanelProps & {
   }
   const stagingBusy = () => !prefs.value.stagingEnabled || actionBusy() || !props.session.server.connected || state().status !== "ready" ||
     !source.isWorkspace(props.session.server.id, props.session.directory)
-  const unsubscribe = source.subscribe((next) => {
+  const unsubscribe = source.subscribe((next) => batch(() => {
     setState(next)
     if (next.status !== "ready" || !source.isWorkspace(props.session.server.id, props.session.directory)) return
     // Coalesce updates during a batch into one follow-up instead of cancelling or losing them.
     if (!next.refreshing) {
-      if (branchInfo.loading) setBranchQueued(true)
-      else setBranchRefresh((value) => value + 1)
-      if (stagingRefreshDue(stagingFiles, next.files, stagingStartedAt, Date.now())) requestStaging()
+      const now = Date.now()
+      const plan = metadataRefreshPlan(next.refreshReasons ?? [], metadataReady(),
+        stagingRefreshDue(branchFiles, next.files, branchStartedAt, now),
+        stagingRefreshDue(stagingFiles, next.files, stagingStartedAt, now))
+      if (plan.retryOwnership) setGroupingAttempt((value) => value + 1)
+      if (plan.waitForOwnership) {
+        // Fresh ownership starts the metadata reads itself; do not queue a second identical pass.
+        setBranchQueued(false)
+        setStagingQueued(false)
+      } else {
+        if (plan.branches) {
+          if (branchInfo.loading) setBranchQueued(true)
+          else setBranchRefresh((value) => value + 1)
+        }
+        if (plan.staging) requestStaging("snapshot")
+      }
+      branchFiles = next.files
       stagingFiles = next.files
     }
     const current = view()
     const expansion = pruneExpansion(current.expansion, next.files.map((file) => file.file))
     if (expansion !== current.expansion) setView({ ...current, expansion })
-  })
+  }))
   onCleanup(() => { unsubscribe(); source.dispose() })
   const groups = createMemo(() => repositoryGroups(files(), repositories() ?? {}))
   const grouped = createMemo(() => !!(prefs.value.groupByRepository && repositories()))
@@ -330,21 +369,34 @@ function FlatReview(props: PanelProps & {
         serverID: target.server.id, directory: target.directory, client: target.client, connected: target.connected,
       } : undefined)
       let debounce: ReturnType<typeof setTimeout> | undefined
-      const refresh = () => {
+      let scheduledReason = ""
+      let coalescedEvents = 0
+      const reasons = props.diagnosticWrite ? new Set<string>() : undefined
+      const refresh = (reason: string) => {
+        scheduledReason = reason
+        reasons?.add(reason)
+        if (reasons) coalescedEvents++
         clearTimeout(debounce)
-        debounce = setTimeout(() => { void source.refresh() }, 100)
+        debounce = setTimeout(() => {
+          diagnostics.event("refresh.debounced", () => ({
+            reason: scheduledReason, reasons: reasons ? [...reasons].join(",") : undefined, triggers: coalescedEvents,
+          }))
+          reasons?.clear()
+          coalescedEvents = 0
+          void source.refresh(scheduledReason)
+        }, 100)
       }
       const stop = target.data.listen(({ details }) => {
         if (!target.events) return
-        if (isReviewEvent(details, target.directory)) refresh()
+        if (isReviewEvent(details, target.directory)) refresh(`event:${details.type}`)
       })
       // Filesystem events need not cover unopened files in independent nested repositories.
       const timer = target.interval !== undefined && target.connected ? setInterval(() => {
-        if (source.canPoll) void source.refresh()
+        if (source.canPoll) void source.refresh("polling")
       }, target.interval) : undefined
-      const focus = () => { if (target.events) refresh() }
+      const focus = () => { if (target.events) refresh("focus") }
       window.addEventListener("focus", focus)
-      void source.refresh()
+      void source.refresh("visible")
       onCleanup(() => {
         clearInterval(timer)
         clearTimeout(debounce)
@@ -359,6 +411,25 @@ function FlatReview(props: PanelProps & {
       otherwise: () => source.pause(),
     },
   )
+
+  if (props.diagnosticWrite) {
+    createKeyed(() => ({
+      refresh: state().refreshing, context: contextRequests(), repositories: membership.loading,
+      branches: branchInfo.loading, staging: staging.loading, status: state().status,
+    }), (busy) => diagnostics.event("review.busy", busy))
+    createKeyed(() => frame.visible(), (visible) => {
+      if (!visible) return
+      let previous = performance.now()
+      diagnostics.event("panel.visible", { polling: prefs.value.pollingEnabled, refreshOnEvents: prefs.value.refreshOnEvents })
+      const timer = setInterval(() => {
+        const now = performance.now()
+        const delayedMs = now - previous - 1_000
+        previous = now
+        if (delayedMs >= 250 && document.visibilityState === "visible") diagnostics.event("ui.timer.delay", { delayedMs })
+      }, 1_000)
+      onCleanup(() => { clearInterval(timer); diagnostics.event("panel.hidden") })
+    })
+  }
 
   const run = (action: () => Promise<unknown>) => {
     void action().catch((error: unknown) => ctx.toast.show({
@@ -475,8 +546,7 @@ function FlatReview(props: PanelProps & {
       unwrap(props.session.server.client) === unwrap(client)
     return async () => {
       if (!active()) return
-      await source.refreshAfterCommand()
-      if (active() && refreshStaged) requestStaging()
+      await source.refreshAfterCommand(refreshStaged ? "post-command" : "post-command-read")
     }
   }
   const openAction = async (action: CustomAction | boolean, targets: {
@@ -520,30 +590,32 @@ function FlatReview(props: PanelProps & {
       })) return
       // Snapshot targets and fields once: refreshes may remove rows, but must never add batch targets.
       for (const target of commands) {
-        validate()
-        const repository = await repositoryForFile(client, root, target.file.file,
-          AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]))
-        if (repository !== target.repository) throw new Error("Repository ownership changed; remaining commands were not run.")
-        validate()
-        try {
-          if (typeof action !== "boolean" && action.local) {
-            await ctx.main(LocalActions).run({
-              action: index, configuration: text, repository, file: target.path,
-              message: target.values.message, description: target.values.description,
-            })
-          } else {
-            const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)])
-            const title = `Flat Review: action — ${typeof action === "boolean" ? action ? "Stage" : "Unstage" : action.label}`
-            await withTemporarySession(client, directory, title, signal, (sessionID) => {
-              validate()
-              return runSessionCommand(client, sessionID, target.command, signal)
-            }, true)
+        await diagnostics.run("action.target", async (trace) => {
+          validate()
+          const repository = await repositoryForFile(client, directory, root, target.file.file,
+            AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]), trace)
+          if (repository !== target.repository) throw new Error("Repository ownership changed; remaining commands were not run.")
+          validate()
+          try {
+            if (typeof action !== "boolean" && action.local) {
+              await trace.run("action.local", () => ctx.main(LocalActions).run({
+                action: index, configuration: text, repository, file: target.path,
+                message: target.values.message, description: target.values.description,
+              }), { repository })
+            } else {
+              const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)])
+              const title = `Flat Review: action — ${typeof action === "boolean" ? action ? "Stage" : "Unstage" : action.label}`
+              await trace.run("action", (trace) => withTemporarySession(client, directory, title, signal, (sessionID) => {
+                validate()
+                return runSessionCommand(client, sessionID, target.command, signal, trace)
+              }, true, trace), { repository, stagingAction: typeof action === "boolean" }, signal)
+            }
+          } catch (error) {
+            throw new Error(`${repository}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+          } finally {
+            await refresh()
           }
-        } catch (error) {
-          throw new Error(`${repository}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
-        } finally {
-          await refresh()
-        }
+        }, { repository: target.repository, stagingAction: typeof action === "boolean" }, ctx.signal)
       }
     } finally {
       props.updateActionDrafts((memory) => {
@@ -601,8 +673,9 @@ function FlatReview(props: PanelProps & {
     const refresh = refreshAfterCommand(false)
     props.updateActionDrafts((memory) => { (memory.sessions[key] ??= emptyActionDraft()).generating = id })
     try {
-      const fields = await generateCommitFields(client, origin, roots, prefs.value.generatePrompt,
-        AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)]), refresh)
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)])
+      const fields = await diagnostics.run("generate", (trace) => generateCommitFields(client, origin, roots, prefs.value.generatePrompt,
+        signal, refresh, trace), { repositories: roots.length }, signal)
       const current = props.actionDrafts.sessions[key]
       if (current?.generating !== id) return
       if (current.revision !== revision) throw new Error("Fields changed while generating; generated text was not applied.")
@@ -631,7 +704,7 @@ function FlatReview(props: PanelProps & {
       stagingBusy={stagingBusy()} stagingError={stagingError(repositories()?.[path] ?? "")}
       toggleStage={() => run(() => toggleStage(byPath().get(path) ?? initial))}
       customActions={customItems(grouped() ? "file" : "all", byPath().get(path) ?? initial)}
-      root={state().root} client={props.session.server.client}
+      root={state().root} client={props.session.server.client} diagnostics={diagnostics}
       trackContext={trackContext} onContextDigits={trackContextDigits} inline={inline}
       notices={noticesForFile(props.noticeState.sessions[props.session.key]?.items ?? [],
         byPath().get(path) ?? initial, props.session.directory, state().root)} removeNotice={removeNotice}
@@ -654,8 +727,8 @@ function FlatReview(props: PanelProps & {
         </ctx.ui.Tooltip>
         <ctx.ui.Tooltip value="Refresh"><ctx.ui.IconButton class="fr-refresh" label="Refresh" icon="outline-rotate-clockwise"
           busy={state().refreshing || contextRequests() > 0 || membership.loading || branchInfo.loading || staging.loading} onClick={() => {
-            setGroupingAttempt((value) => value + 1)
-            void source.refresh().then(requestStaging)
+            diagnostics.event("refresh.request", { reason: "manual" })
+            void source.refresh("manual")
           }} /></ctx.ui.Tooltip>
         <ctx.ui.Tooltip value={hasExpanded() ? "Collapse all" : "Expand all"}>
           <ctx.ui.IconButton class="fr-expansion" icon={hasExpanded() ? "collapse" : "expand"}
@@ -763,6 +836,7 @@ function ChangedFile(props: {
   absolute?: string; customActions: readonly UiMenuEntry[]
   staged?: boolean; stagingEnabled: boolean; stagingBusy: boolean; stagingError: string; toggleStage: () => void
   root?: string; client: OpenCodeClient; contextActive: boolean
+  diagnostics: Diagnostics
   trackContext: () => () => void
   onContextDigits: (key: string, digits: number) => void
   notices: readonly ReviewNotice[]; removeNotice: (notice: ReviewNotice) => boolean
@@ -813,6 +887,7 @@ function ChangedFile(props: {
       <Show when={editor()} keyed>{(draft) => <CommentEditor ctx={ctx} draft={draft} actions={props.inline} />}</Show>
       <Show when={props.expanded}><InlineDiff file={file()} ctx={ctx} selectionKey={props.selectionKey}
         root={props.root} client={props.client} contextActive={props.contextActive}
+        diagnostics={props.diagnostics}
         trackContext={props.trackContext} onContextDigits={props.onContextDigits}
         notices={props.notices} removeNotice={props.removeNotice}
         canComment={props.canComment} inline={props.inline} /></Show>
@@ -853,6 +928,7 @@ function ContextControls(props: {
 function InlineDiff(props: {
   file: FileDiffInfo; ctx: Context; selectionKey: string; canComment: boolean
   root?: string; client: OpenCodeClient; contextActive: boolean
+  diagnostics: Diagnostics
   trackContext: () => () => void
   onContextDigits: (key: string, digits: number) => void
   notices: readonly ReviewNotice[]; removeNotice: (notice: ReviewNotice) => boolean
@@ -877,8 +953,9 @@ function InlineDiff(props: {
     try {
       return {
         target: current,
-        file: await loadFileContext(current.client, current.root, current.base, current.radius,
-          AbortSignal.any([signal, props.ctx.signal, AbortSignal.timeout(20_000)])),
+        file: await props.diagnostics.run("context", (trace) => loadFileContext(current.client, current.root, current.base, current.radius,
+          AbortSignal.any([signal, props.ctx.signal, AbortSignal.timeout(20_000)]), trace),
+        { file: current.base.file, context: current.radius }, signal),
       }
     } catch (error) {
       if (!signal.aborted && !props.ctx.signal.aborted) props.ctx.toast.show({
@@ -897,12 +974,16 @@ function InlineDiff(props: {
   createKeyed(() => complete() && file(), (current) => props.onContextDigits(props.selectionKey, numberColumnDigits([current], 0)))
   const above = () => complete() && contextWindow().allAbove ? FULL_CONTEXT : contextWindow().above
   const below = () => complete() && contextWindow().allBelow ? FULL_CONTEXT : contextWindow().below
-  const parsed = createMemo(() => parsePatch(file().patch,
-    complete() && (contextWindow().allAbove || contextWindow().allBelow) ? Infinity : limit()))
-  const highlighted = createMemo(() => highlightPatch(file().file, parsed().lines))
-  const lines = createMemo(() => visibleContext(parsed().lines, above(), below()))
-  const segments = createMemo(() => contextSegments(parsed().lines, above(), below(),
-    file() === props.file ? DEFAULT_CONTEXT + CONTEXT_LOOKAHEAD : detail.latest!.target.radius, parsed().truncated))
+  const parsed = createMemo(() => props.diagnostics.measure("preview.parse", () => parsePatch(file().patch,
+    complete() && (contextWindow().allAbove || contextWindow().allBelow) ? Infinity : limit()),
+  () => ({ file: file().file, patchChars: file().patch.length })))
+  const highlighted = createMemo(() => props.diagnostics.measure("preview.highlight", () => highlightPatch(file().file, parsed().lines),
+    () => ({ file: file().file, lines: parsed().lines.length })))
+  const lines = createMemo(() => props.diagnostics.measure("preview.visible-context", () => visibleContext(parsed().lines, above(), below()),
+    () => ({ file: file().file, lines: parsed().lines.length })))
+  const segments = createMemo(() => props.diagnostics.measure("preview.segments", () => contextSegments(parsed().lines, above(), below(),
+    file() === props.file ? DEFAULT_CONTEXT + CONTEXT_LOOKAHEAD : detail.latest!.target.radius, parsed().truncated),
+  () => ({ file: file().file, lines: parsed().lines.length })))
   let scrollAnchor: ReturnType<typeof anchorContextScroll>
   onCleanup(() => scrollAnchor?.dispose())
   createKeyed(() => ({ segments: segments(), loading: detail.loading, active: props.contextActive }), (current) => {
@@ -1038,12 +1119,26 @@ function InlineDiff(props: {
 export default Plugin.define({
   ...definition,
   main(ctx) {
+    if (ctx.options?.diagnostics === true) ctx.log.write("info", "Flat Review diagnostic", {
+      operation: "diagnostics.main.ready", appVersion: ctx.app.version, timestamp: Date.now(),
+    })
+    ctx.provide(DiagnosticLog, {
+      write: (entries) => {
+        if (ctx.options?.diagnostics !== true) return
+        for (const entry of entries.slice(0, 101)) ctx.log.write("info", "Flat Review diagnostic", {
+          event: entry.event, ...entry.fields,
+        })
+      },
+    })
     const prefs = ctx.storage.store("preferences", { schema: Preferences, initial: preferences })
     ctx.provide(LocalActions, {
       run: (input, caller) => launchLocalAction(input, prefs.value.actionsJSON, caller.signal),
     })
   },
   setup(ctx) {
+    const writer = ctx.options.diagnostics === true ? diagnosticWriter((entries) => ctx.main(DiagnosticLog).write(entries)) : undefined
+    onCleanup(() => writer?.dispose())
+    writer?.write({ event: "event", fields: { operation: "diagnostics.window.ready", appVersion: ctx.app.version, timestamp: Date.now() } })
     const [noticeState, updateNotices] = ctx.storage.memory<NoticeState>("draft-notices", { initial: { sessions: {} } })
     const [inlineState, updateInline] = ctx.storage.memory<InlineCommentState>("inline-comments", { initial: { sessions: {} } })
     const [viewState, updateViews] = ctx.storage.memory<ReviewViewMemory>("review-views", { initial: { sessions: {} } })
@@ -1081,6 +1176,7 @@ export default Plugin.define({
       id: "main", region: "side", wide: true, width: 900,
       list: ({ open: tabs }) => tabs.includes("main") ? [tab] : [],
       render: (props) => <FlatReview {...props} ctx={ctx} noticeState={noticeState} updateNotices={updateNotices}
+        diagnosticWrite={writer?.write}
         inlineState={inlineState} updateInline={updateInline} viewState={viewState} updateViews={updateViews}
         actionDrafts={actionDrafts} updateActionDrafts={updateActionDrafts} />,
     })

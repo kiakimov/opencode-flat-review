@@ -2,21 +2,14 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { FileDiffInfo, OpenCodeClient } from "@opencode/client"
 import { loadRepositoryBranches, repositoryGroups, repositoryPathParts, repositoryRelativePath, resolveRepositories } from "../src/repositories.ts"
+import { actionClient } from "./action-fixture.ts"
 
 test("grouping resolves deep repository roots, shares directory lookups and retains failed files", async () => {
-  const requests: string[] = []
-  const client = {
-    location: { get: async ({ location }: { location: { directory: string } }) => {
-      requests.push(location.directory)
-      if (location.directory.endsWith("/missing")) throw new Error("Missing parent")
-      const repository = location.directory.includes("/deep/") ? "/workspace/deep/team/repo" : "/workspace/other/repo"
-      return { project: { id: repository, directory: repository } }
-    } },
-    project: { list: async () => [{ id: "/workspace/deep/team/repo", vcs: "git" }, { id: "/workspace/other/repo", vcs: "git" }] },
-  } as unknown as Pick<OpenCodeClient, "location" | "project">
+  const f = actionClient([{ output: "/workspace\n\0/workspace/deep/team/repo\n\0" + "0\0/workspace/other/repo\n\0" + "0\0\0" + "128\0" }])
   const paths = ["deep/team/repo/src/A.java", "deep/team/repo/src/B.java", "other/repo/A.java", "missing/A.java"]
-  const roots = await resolveRepositories(client, "/workspace", paths, new AbortController().signal)
-  assert.equal(requests.length, 3)
+  const roots = await resolveRepositories(f.client, "/workspace", "/workspace", paths, new AbortController().signal)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.created.length, 1)
   const files = paths.map((file) => ({ file } as FileDiffInfo))
   const groups = repositoryGroups(files, roots)
   assert.deepEqual([...groups.keys()], ["/workspace/deep/team/repo", "/workspace/other/repo", ""])
@@ -28,7 +21,7 @@ test("grouping resolves deep repository roots, shares directory lookups and reta
 test("cancelled grouping cannot complete with partial memberships", async () => {
   const controller = new AbortController()
   controller.abort()
-  await assert.rejects(resolveRepositories({} as OpenCodeClient, "/workspace", ["file.java"], controller.signal))
+  await assert.rejects(resolveRepositories({} as OpenCodeClient, "/workspace", "/workspace", ["file.java"], controller.signal))
 })
 
 test("grouped paths omit the discovered repository prefix without changing flat or unresolved paths", () => {
@@ -40,131 +33,95 @@ test("grouped paths omit the discovered repository prefix without changing flat 
   assert.equal(repositoryRelativePath("/workspace", "/workspace", "src/Example.java"), "src/Example.java")
 })
 
-test("directory discovery is bounded to four concurrent requests", async () => {
-  let active = 0
-  let peak = 0
-  const client = {
-    location: { get: async () => {
-      active++
-      peak = Math.max(peak, active)
-      await new Promise((resolve) => setImmediate(resolve))
-      active--
-      return { project: { id: "repo", directory: "/workspace/repo" } }
-    } },
-    project: { list: async () => [{ id: "repo", vcs: "git" }] },
-  } as unknown as Pick<OpenCodeClient, "location" | "project">
-  const files = Array.from({ length: 10 }, (_, index) => `repo/dir-${index}/file.java`)
-  const repositories = await resolveRepositories(client, "/workspace", files, new AbortController().signal)
-  assert.equal(peak, 4)
+test("many source directories use one bounded shell batch and no per-directory API requests", async () => {
+  const files = Array.from({ length: 28 }, (_, index) => `repo/dir-${index}/file.java`)
+  const f = actionClient([{ output: "/workspace\n\0" + files.map(() => "/workspace/repo\n\0" + "0\0").join("") }])
+  const repositories = await resolveRepositories(f.client, "/workspace", "/workspace", files, new AbortController().signal)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.created.length, 1)
+  assert.equal(f.removed.length, 1)
   assert.equal(Object.values(repositories).every((root) => root === "/workspace/repo"), true)
 })
 
-test("branch metadata is shared by checkout and never substitutes the default branch", async () => {
-  const requests: string[] = []
-  const client = {
-    vcs: { get: async ({ location }: { location: { directory: string } }) => {
-      requests.push(location.directory)
-      return { data: { provider: "git", branch: location.directory.endsWith("/a") ?
-        { current: "features/PR-1245", default: "main" } : { default: "main" } } }
-    } },
-  } as unknown as Pick<OpenCodeClient, "vcs" | "event">
-  const branches = await loadRepositoryBranches(client, ["/workspace/a", "/workspace/b", "/workspace/a"], new AbortController().signal)
-  assert.deepEqual(requests, ["/workspace/a", "/workspace/b"])
+test("empty or unsafe file lists never start an ownership helper", async () => {
+  const f = actionClient()
+  assert.deepEqual(await resolveRepositories(f.client, "/workspace", "/workspace", [], new AbortController().signal), {})
+  assert.deepEqual(await resolveRepositories(f.client, "/workspace", "/workspace", ["../escape"], new AbortController().signal), { "../escape": undefined })
+  assert.equal(f.created.length, 0)
+})
+
+test("ownership helper failures publish an honest unresolved map rather than leaving old memberships current", async () => {
+  const f = actionClient()
+  f.client.session.create = async () => { throw new Error("Helper unavailable") }
+  assert.deepEqual(await resolveRepositories(f.client, "/workspace", "/workspace", ["repo/A.java"],
+    new AbortController().signal), { "repo/A.java": undefined })
+})
+
+test("branch metadata is shared by checkout and detached HEAD never substitutes a default branch", async () => {
+  const f = actionClient([{ output: "refs/heads/features/PR-1245\n\0" + "0\0\0" + "1\0" }])
+  const branches = await loadRepositoryBranches(f.client, "/workspace", "/workspace",
+    ["/workspace/a", "/workspace/b", "/workspace/a"], new AbortController().signal)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.created.length, 1)
+  assert.equal(f.removed.length, 1)
   assert.equal(branches["/workspace/a"], "features/PR-1245")
   assert.equal(branches["/workspace/b"], undefined)
 })
 
 test("one failed branch lookup does not lose other checkouts and cancellation rejects partial metadata", async () => {
   const controller = new AbortController()
-  const client = {
-    vcs: { get: async ({ location }: { location: { directory: string } }) => {
-      if (location.directory.endsWith("/failed")) throw new Error("Unavailable branch")
-      return { data: { provider: "git", branch: { current: "main" } } }
-    } },
-  } as unknown as Pick<OpenCodeClient, "vcs" | "event">
-  const branches = await loadRepositoryBranches(client, ["/workspace/a", "/workspace/failed"], controller.signal)
+  const f = actionClient([{ output: "refs/heads/main\n\0" + "0\0\0" + "128\0" }])
+  const branches = await loadRepositoryBranches(f.client, "/workspace", "/workspace", ["/workspace/a", "/workspace/failed"], controller.signal)
   assert.equal(branches["/workspace/a"], "main")
   assert.equal(branches["/workspace/failed"], undefined)
   controller.abort()
-  await assert.rejects(loadRepositoryBranches(client, ["/workspace/a"], controller.signal))
-  const cancelled = new AbortController()
-  const aborting = { vcs: { get: async () => {
-    cancelled.abort()
-    return { data: { provider: "git", branch: { current: "stale" } } }
-  } } } as unknown as Pick<OpenCodeClient, "vcs" | "event">
-  await assert.rejects(loadRepositoryBranches(aborting, ["/workspace/a"], cancelled.signal))
+  await assert.rejects(loadRepositoryBranches(f.client, "/workspace", "/workspace", ["/workspace/a"], controller.signal))
 })
 
-test("branch requests are bounded to four concurrent checkouts", async () => {
-  let active = 0
-  let peak = 0
-  const client = {
-    vcs: { get: async () => {
-      active++
-      peak = Math.max(peak, active)
-      await new Promise((resolve) => setImmediate(resolve))
-      active--
-      return { data: { provider: "git", branch: { current: "main" } } }
-    } },
-  } as unknown as Pick<OpenCodeClient, "vcs" | "event">
+test("branch reads need one shell batch and no VCS provider activation for any checkout", async () => {
   const roots = Array.from({ length: 10 }, (_, index) => `/workspace/repo-${index}`)
-  const branches = await loadRepositoryBranches(client, roots, new AbortController().signal)
-  assert.equal(peak, 4)
+  const f = actionClient([{ output: roots.map(() => "refs/heads/main\n\0" + "0\0").join("") }])
+  const branches = await loadRepositoryBranches(f.client, "/workspace", "/workspace", roots, new AbortController().signal)
+  assert.equal(f.calls.length, 1)
   assert.equal(Object.values(branches).every((branch) => branch === "main"), true)
+  assert.equal(f.streams(), 0)
 })
 
-test("a checkout deadline does not cancel successful branches from the same batch", async (t) => {
-  const deadlines: AbortController[] = []
+test("the branch batch deadline releases waiting and cleans the helper without cancelling the caller", async (t) => {
+  const original = AbortSignal.timeout
+  const deadline = new AbortController()
   t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
-    assert.equal(milliseconds, 20_000)
-    const controller = new AbortController()
-    deadlines.push(controller)
-    return controller.signal
+    return milliseconds === 20_000 ? deadline.signal : original(milliseconds)
   })
   const outer = new AbortController()
-  const client = {
-    vcs: { get: async ({ location }: { location: { directory: string } }, options: { signal: AbortSignal }) => {
-      if (location.directory.endsWith("/slow")) {
-        await new Promise((_resolve, reject) => {
-          options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })
-        })
-      }
-      return { data: { provider: "git", branch: { current: "main" } } }
-    } },
-  } as unknown as Pick<OpenCodeClient, "vcs" | "event">
-  const pending = loadRepositoryBranches(client, ["/workspace/fast", "/workspace/slow"], outer.signal)
-  assert.equal(deadlines.length, 2)
-  deadlines[1].abort(new Error("Checkout timed out"))
+  const f = actionClient([{ hold: true }])
+  const pending = loadRepositoryBranches(f.client, "/workspace", "/workspace", ["/workspace/a"], outer.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  deadline.abort(new Error("Batch timed out"))
   const branches = await pending
-  assert.equal(branches["/workspace/fast"], "main")
-  assert.equal(branches["/workspace/slow"], undefined)
+  assert.equal(branches["/workspace/a"], undefined)
   assert.equal(outer.signal.aborted, false)
+  assert.equal(f.removed.length, 1)
+  assert.equal(f.removed[0].signal?.aborted, false)
+  assert.equal(f.streams(), 0)
 })
 
-test("cold checkout branches await activation, ignore foreign events and release the subscription", async () => {
-  let active = false
-  let closed = 0
-  let reads = 0
-  const client = {
-    vcs: { get: async () => {
-      reads++
-      return { data: active ? { provider: "git", branch: { current: "feature" } } : { branch: {} } }
-    } },
-    event: { subscribe: () => (async function* () {
-      try {
-        yield { type: "server.connected" }
-        yield { type: "plugin.updated", location: { directory: "/workspace/other" } }
-        active = true
-        yield { type: "plugin.updated", location: { directory: "/workspace/a" } }
-      } finally {
-        closed++
-      }
-    })() },
-  } as unknown as Pick<OpenCodeClient, "vcs" | "event">
-  const branches = await loadRepositoryBranches(client, ["/workspace/a"], new AbortController().signal)
-  assert.equal(branches["/workspace/a"], "feature")
-  assert.equal(reads, 3)
-  assert.equal(closed, 1)
+test("malformed, truncated and failed branch batches leave unavailable metadata rather than partial guesses", async () => {
+  for (const outcome of [
+    { output: "main\n\0" },
+    { output: "main\n\0wrong\0" },
+    { output: "main\n\0" + "0\0", truncated: true },
+    { exit: 2 },
+  ]) {
+    const f = actionClient([outcome])
+    assert.deepEqual(await loadRepositoryBranches(f.client, "/workspace", "/workspace", ["/workspace/a"], new AbortController().signal), {
+      "/workspace/a": undefined,
+    })
+    assert.equal(f.removed.length, 1)
+  }
+  const empty = actionClient()
+  assert.deepEqual(await loadRepositoryBranches(empty.client, "/workspace", "/workspace", [], new AbortController().signal), {})
+  assert.equal(empty.created.length, 0)
 })
 
 test("flat directory emphasis uses the discovered repository segment without rewriting paths", () => {

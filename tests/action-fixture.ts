@@ -1,7 +1,7 @@
 import type { OpenCodeClient } from "@opencode/client"
 
 export interface ShellOutcome {
-  output?: string
+  output?: string | ((command: string) => string)
   exit?: number
   truncated?: boolean
   transportError?: boolean
@@ -67,7 +67,7 @@ export function actionClient(outcomes: ShellOutcome[] = [], generated = '{"messa
       if (outcome.hold) return
       publish({ type: "session.shell.ended", data: {
         sessionID: input.sessionID, shell: { ...shell, status: "exited", exit: outcome.exit ?? 0 },
-        output: { output: outcome.output ?? "", truncated: outcome.truncated ?? false },
+         output: { output: typeof outcome.output === "function" ? outcome.output(input.command) : outcome.output ?? "", truncated: outcome.truncated ?? false },
       } })
     } },
     message: { list: async (input: { sessionID: string; type?: string; order?: string; limit?: number }) => {
